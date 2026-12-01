@@ -353,6 +353,24 @@ launched mvb/origin-mva
 grep -- "--name mvb/origin-mva " "$FAKE_CLAUDE_LOG" | grep -q -- "$(jq -r '.[1]' <<<"$was")" || fail "the moved repo should start on its conversation: $(grep -- "--name mvb/origin-mva " "$FAKE_CLAUDE_LOG" | cut -c1-200)"
 tmux list-panes -s -t =mc-mvb -F '#{pane_title}' | grep -qx origin-mva || fail "no origin-mva pane in mvb: $(tmux list-panes -s -t =mc-mvb -F '#{pane_title}' | tr '\n' ' ')"
 tmux list-panes -s -t =mc-mva -F '#{pane_title}' | grep -qx origin && fail "origin's pane should close in mva"
+# deleting the source removes every path in its folder but the ones another project owns
+mvdir=$MY_CLAUDE_ROOT/projects/mva
+mc delete mva >/dev/null || fail "delete mva"
+[ -d "$mvdir/origin/.git" ] || fail "deleting mva took the folder mvb now owns"
+[ -e "$mvdir/project.json" ] && fail "mva's record should be in the trash"
+mc undelete mva >/dev/null || fail "undelete mva beside the folder mvb owns"
+[ "$(jq -r '.peers[].repo' "$mvdir/project.json")" = mv1 ] || fail "mva should be back with mv1: $(jq -c '.peers' "$mvdir/project.json")"
+[ -d "$mvdir/origin/.git" ] || fail "undeleting mva lost the folder mvb owns"
+# closing it in its new project checks and deletes the clone, wherever under projects/ it sits
+touch "$mvdir/origin/unsaved"
+out=$(mc rm mvb origin-mva 2>&1) && fail "closed the moved clone with an uncommitted file: $out"
+echo "$out" | grep -q "1 uncommitted file" || fail "should say what would be lost: $out"
+rm "$mvdir/origin/unsaved"
+mc rm mvb origin-mva >/dev/null || fail "rm origin-mva"
+[ -e "$mvdir/origin" ] && fail "closing the moved clone should delete it"
+mc readd mvb origin-mva >/dev/null 2>&1 || fail "readd origin-mva"
+[ -d "$mvdir/origin/.git" ] || fail "readd should clone it again where it was"
+[ -L "$MY_CLAUDE_ROOT/projects/mvb/origin-mva" ] && fail "readd should not link a clone into the project as if it lived elsewhere"
 mc delete mvb >/dev/null; mc delete mva >/dev/null
 # forwarded ports travel with the repo they follow and reach the profile at launch
 mkdir -p "$tmp/srv" "$tmp/srv2"; mc new ports >/dev/null
