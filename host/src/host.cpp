@@ -4010,7 +4010,9 @@ QStringList Host::tmuxFor(const QString& key, QString* session) const {
 }
 
 void Host::rebuildTree() {
-  if (treeDragging_) { treePending_ = true; return; } // rows swapped under a drag would drop it elsewhere
+  // rows swapped under a drag would drop it elsewhere; a drag that ended unseen (no button down) is over
+  if (treeDragging_ && QGuiApplication::mouseButtons() != Qt::NoButton) { treePending_ = true; return; }
+  treeDragging_ = false;
   // redrawn, the list would drop an editor open in it (F2) and whatever is being typed
   treeHeld_ = false;
   if (tree_) for (const QLineEdit* ed : tree_->viewport()->findChildren<QLineEdit*>()) treeHeld_ = treeHeld_ || ed->isVisible();
