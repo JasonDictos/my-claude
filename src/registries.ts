@@ -129,12 +129,14 @@ export function bashCalls(file: string): { command: string; output: string; when
   const session = basename(file, ".jsonl");
   const asked = new Map<string, string>();
   const out: { command: string; output: string; when: number; session: string }[] = [];
+  let when = 0; // an entry without a time is as late as the one before it
   for (const line of readFileSync(file, "utf8").split("\n")) {
     let e: any;
     try { e = JSON.parse(line); } catch { continue; }
+    when = Date.parse(e?.timestamp) || when;
     for (const c of Array.isArray(e?.message?.content) ? e.message.content : []) {
       if (c?.type === "tool_use" && c.name === "Bash" && typeof c.input?.command === "string") asked.set(c.id, c.input.command);
-      else if (c?.type === "tool_result" && asked.has(c.tool_use_id)) out.push({ command: asked.get(c.tool_use_id)!, output: textOf(c.content), when: Date.parse(e.timestamp) || 0, session });
+      else if (c?.type === "tool_result" && asked.has(c.tool_use_id)) out.push({ command: asked.get(c.tool_use_id)!, output: textOf(c.content), when, session });
     }
   }
   return out;
