@@ -3,6 +3,18 @@
 A running story, newest thinking first. my-claude is a sketchpad: features land on a
 branch each, as a draft PR, with their design here beside this file.
 
+## Projects are records, not folders
+
+A project is the set of repos it lists; a repo's folder and conversation are its own. So a
+repo can change projects by its record alone ([design](2026-12-01-move-peer.md)): dragged
+onto another project in the list (or `my-claude move`), it leaves one `project.json` for
+the other, keeps its folder where it is and resumes the same conversation there. A project
+dropped on another merges into it. Deleting a project removes every path in its folder
+except the ones another project's repos live in.
+
+Next on this line: consoles that survive a reboot, scrollback and all; projects and
+consoles that come back by themselves after one, without a click.
+
 ## The agents get the window
 
 Today the agents are Claude sessions in panes; the window is the user's. The direction

@@ -19,6 +19,7 @@ const USAGE = `usage: my-claude [cui] [--remote user@host] <command> [args]   (n
          a path is symlinked into projects/<project>/; anything else is cloned there fresh
   rm     <project> <repo> [--force]      its clone is deleted (a linked repo only unlinked); readd: same path and conversation
   readd  <project> [<repo>]              re-add a removed repo (no repo: list what was removed)
+  move   <from> <repo> <to> [--name N]  the repo to another project here: same folder, same conversation
   up     <project> [--no-attach] [--takeover]   --takeover: a conversation open in a Claude started elsewhere moves here
   attach <project> [<repo>]
   down   <project>
@@ -166,6 +167,13 @@ async function main(argv: string[]): Promise<number> {
       if (!words.length) usage();
       return core.addRepos(project, words.join(" "), { ...o, log: console.log })
         .then(async (peers) => { for (const peer of peers) console.log(`added ${peer.repo} (${peer.role}) to ${project} at ${peer.path}`); await core.syncGroupNow(project); return 0; });
+    }
+    case "move": {
+      const { opts, pos } = parse(rest, ["--name"]);
+      if (pos.length !== 3) usage();
+      const peer = await core.movePeer(pos[0], pos[1], pos[2], { name: opts.name as string | undefined });
+      console.log(`moved ${pos[1]} from ${pos[0]} to ${pos[2]}${peer.repo !== pos[1] ? ` as ${peer.repo}` : ""}`);
+      return 0;
     }
     case "rm": {
       const { opts, pos } = parse(rest, [], ["--force"]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jason Dictos - my-claude, https://github.com/JasonDictos/my-claude
 // Project records: projects/<name>/project.json is the single source of truth.
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export type Role = "lead" | "peer";
@@ -135,11 +135,14 @@ export function save(p: Project): void {
 
 // A deleted project goes to .trash/<stamp>-<name>, never straight to rm -rf:
 // a fresh clone in it may hold work nothing else has.
-export function remove(name: string): string {
+// To the trash, all but `keep` (entries another project owns, which stay where they are).
+export function remove(name: string, keep: string[] = []): string {
   const trash = join(ROOT, ".trash");
   mkdirSync(trash, { recursive: true });
   const dest = join(trash, `${new Date().toISOString().replace(/[:.]/g, "-")}-${name}`);
-  renameSync(join(PROJECTS, name), dest);
+  if (!keep.length) { renameSync(join(PROJECTS, name), dest); return dest; }
+  mkdirSync(dest);
+  for (const f of readdirSync(join(PROJECTS, name))) if (!keep.includes(f)) renameSync(join(PROJECTS, name, f), join(dest, f));
   return dest;
 }
 
@@ -169,7 +172,11 @@ export function restore(which: string): Project {
   if (!t) die(`nothing named '${which}' in .trash (my-claude undelete lists it)`);
   if (exists(t.name)) die(`a project '${t.name}' already exists; delete or rename it first`);
   mkdirSync(PROJECTS, { recursive: true });
-  renameSync(join(ROOT, ".trash", t.dir), join(PROJECTS, t.name));
+  const from = join(ROOT, ".trash", t.dir), to = join(PROJECTS, t.name);
+  if (existsSync(to)) { // folders another project owns stayed there: the rest goes back beside them
+    for (const f of readdirSync(from)) renameSync(join(from, f), join(to, f));
+    rmdirSync(from);
+  } else renameSync(from, to);
   return load(t.name);
 }
 

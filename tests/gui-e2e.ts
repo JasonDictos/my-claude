@@ -985,6 +985,38 @@ await host!.exited;
   await u.shows("back after a restart: r2, zoomed", (x) => term(x, r2.id)?.active === true && term(x, r2.id)?.zoomed === true);
   u.send({ op: "send", id: con.id, text: "exit\r" });
   await u.shows("no consoles", (x) => !dock(x) || dock(x).count === 0);
+  // A repo dropped on another project moves there once the dialog says yes: the record only, its
+  // folder stays where it is; a project dropped on another brings all its repos.
+  {
+    const cli = (...a: string[]) => sh("bun", [join(root, "src/cli.ts"), ...a]);
+    for (const d of ["m1", "m2", "m3"]) mkdirSync(join(tmp, d), { recursive: true });
+    cli("new", "mvx"); cli("add", "mvx", join(tmp, "m1")); cli("add", "mvx", join(tmp, "m3"));
+    cli("new", "mvy"); cli("add", "mvy", join(tmp, "m2"));
+    const has = (x: any, id: string) => x.nodes.some((n: any) => n.id === id);
+    await u.shows("mvx and mvy listed", (x) => has(x, "r:mvx/m1") && has(x, "r:mvx/m3") && has(x, "r:mvy/m2"));
+    const m1 = record("mvx").peers.find((p: any) => p.repo === "m1");
+    u.send({ op: "drop", node: "r:mvx/m1", onto: "p:mvx" });
+    await Bun.sleep(400);
+    if ((await u.list()).asks.length) fail("a drop onto its own project should ask nothing");
+    u.send({ op: "drop", node: "r:mvx/m1", onto: "p:mvy" });
+    await u.answer(null);
+    if (record("mvx").peers.length !== 2 || record("mvy").peers.length !== 1) fail("a move said no to should change nothing", [record("mvx").peers, record("mvy").peers]);
+    u.send({ op: "drop", node: "r:mvx/m1", onto: "p:mvy" });
+    await u.answer({});
+    await u.shows("m1 under mvy", (x) => has(x, "r:mvy/m1") && !has(x, "r:mvx/m1"));
+    const moved = record("mvy").peers.find((p: any) => p.repo === "m1");
+    if (moved?.path !== m1.path || moved?.session !== m1.session) fail("m1 should keep its folder and conversation", { was: m1, now: moved });
+    // the menu's way back, the project picked in the dialog
+    u.act("peer.move", { node: "r:mvy/m1" });
+    await u.answer({ to: "mvx" });
+    await u.shows("m1 back under mvx", (x) => has(x, "r:mvx/m1") && !has(x, "r:mvy/m1"));
+    // a project onto a project: every repo, asked once
+    u.send({ op: "drop", node: "p:mvx", onto: "p:mvy" });
+    await u.answer({});
+    await u.shows("mvx merged into mvy", (x) => has(x, "r:mvy/m1") && has(x, "r:mvy/m3") && !has(x, "r:mvx/m1") && !has(x, "r:mvx/m3"));
+    cli("delete", "mvx", "--force"); cli("delete", "mvy", "--force");
+    await u.shows("both gone", (x) => !has(x, "p:mvx") && !has(x, "p:mvy"));
+  }
   // Last: offscreen, a window shown again does not come back active.
   // The show/hide key takes an open dialog away with the window and brings both back; while
   // hidden, a working agent's frames still step (on Wayland it never learns it is back on screen).

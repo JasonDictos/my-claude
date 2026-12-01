@@ -17,7 +17,7 @@ import { profile, profiles } from "./profiles/index.ts";
 import { REMOTE_PATH } from "./remote.ts";
 import { lockInfo, occupantPid, whoOf } from "./live.ts";
 import type { ProfileAction } from "./profiles/types.ts";
-import { CONFIG_DIR, PROJECTS, ROOT, UsageError, config, daemonSettings, defaultProfile, load, saveConfig, slug, type Trashed } from "./store.ts";
+import { CONFIG_DIR, PROJECTS, ROOT, UsageError, config, daemonSettings, defaultProfile, listProjects, load, saveConfig, slug, type Trashed } from "./store.ts";
 import { adoptShellEnv, out, sh, shOk } from "./sh.ts";
 
 type Dict = Record<string, any>;
@@ -726,7 +726,7 @@ class Driver {
         act("peer.restart", "Relaunch…", "R", s.up && peer.state !== "occupied"), act("peer.index", "Rebuild symbol index", "i"), sep,
         act("peer.files", "Open folder", "f"), act("peer.copypath", "Copy path", "C"), act("peer.lead", peer.repo === p.lead ? "Change the goal…" : "Make lead…", "l"), act("peer.model", "Model…", "m")];
       if (peer.state === "occupied") pa.push(act("peer.takeover", "Take over (stop the session holding it)…"));
-      pa.push(sep, act("peer.rename", "Rename… (F2)"), act("peer.remove", "Close…", "x"));
+      pa.push(sep, act("peer.move", "Move to project…", "v"), act("peer.rename", "Rename… (F2)"), act("peer.remove", "Close…", "x"));
       const cloning = settingUp && !existsSync(peer.path);
       return {
         // greyed while its Claude is not running here
@@ -737,7 +737,7 @@ class Driver {
         dim: cloning || peer.state === "down" || peer.state === "occupied",
         // what its icon shows (working while it is cloned); a file left by a Claude that is gone says nothing
         state: cloning ? "work" : peer.state === "live" ? peer.attn ?? "" : "", bold: peer.attn === "ask",
-        badge: attnBadge(peer.attn), badgeColor: attnColor(peer.attn), actions: pa,
+        badge: attnBadge(peer.attn), badgeColor: attnColor(peer.attn), actions: pa, drag: true, // onto another project: moved there
         tooltip: `${tilde(peer.path)}\n${cloning ? "being cloned" : peer.state}${peer.model ? " · " + peer.model : ""} · conversation ${peer.session.slice(0, 8)}`,
         // under its repo a shell needs no name of its own: a terminal icon, and where it runs
         children: shells.map((x) => {
@@ -751,6 +751,7 @@ class Driver {
     const chat = s.panes.find((x) => tmux.label(x) === `chat:${name}`);
     return {
       id: `p:${name}`, label: p.label || name, name: p.label || name, icon: "project", color: s.color, can: projectCan, dim: settingUp,
+      drag: true, drop: true, // a repo dropped here moves here; this project dropped on another merges into it
       badge: attnBadge(s.attn), badgeColor: attnColor(s.attn), actions,
       tooltip: [settingUp ? "Being set up: its repos are being cloned (a Start waits for them)" : "", p.goal ? `Goal: ${p.goal.split("\n")[0].slice(0, 160)}` : "", p.ticket ? `Ticket: ${p.ticket}` : "", `${p.mode === "shared" ? "one shared container" : "a container per repo"} · profile ${p.profile} · ${s.state}`].filter(Boolean).join("\n"),
       children: [...s.peers.map(peerNode), ...(chat ? [{ id: `t:${name}/${chat.id}`, label: "chat", color: CHAT_COLOR, actions: [act("pane.focus", "Go to it"), act("pane.close", "Leave the chat…", "x")] }] : [])],
@@ -1001,6 +1002,7 @@ class Driver {
         if (String(ev.id ?? "").startsWith(`${consoles.TAB}/`)) void this.consoleRename(String(ev.id).slice(consoles.TAB.length + 1), String(ev.name ?? "")).catch((e) => this.fail(e, "rename"));
         else void this.onRename(String(ev.node ?? ""), String(ev.name ?? "")).catch((e) => this.fail(e, "rename"));
         break;
+      case "drop": void this.onDrop(String(ev.node ?? ""), String(ev.onto ?? "")).catch((e) => this.fail(e, "move")); break;
       case "plan-ask": void this.planAsk(String(ev.id ?? ""), String(ev.selection ?? ""), String(ev.question ?? "")).catch((e) => this.fail(e, "review")); break;
       case "plan-closed": this.plans.delete(String(ev.id ?? "")); break;
       case "open-path": void this.openPath(String(ev.id ?? ""), String(ev.path ?? "")).catch((e) => this.fail(e, "open")); break;
@@ -1064,9 +1066,10 @@ class Driver {
   private async openProject(name: string, focus: string | null = null): Promise<void> {
     const since = this.serialAtEvent; // starting may take a while: the user may move on meanwhile
     // work on it under way (its repos being cloned in): decide on what that leaves
-    const s = this.active.has(name)
-      ? await this.chains.get(name)!.then(async () => (await core.snapshot()).find((x) => x.project.name === name) ?? null)
-      : this.snap(name);
+    const fresh = async () => (await core.snapshot()).find((x) => x.project.name === name) ?? null;
+    let s = this.active.has(name) ? await this.chains.get(name)!.then(fresh) : this.snap(name);
+    // the list's picture may predate its repos (made outside the window, a repo added just now)
+    if (s && !s.project.peers.length) s = await fresh();
     if (!s) return;
     const missing = s.peers.some((x) => x.state === "down");
     if (!s.up || missing) {
@@ -1224,6 +1227,7 @@ class Driver {
         if (ev.node) this.send({ op: "edit", node: String(ev.node) });
         return;
       case "peer.remove": return this.peerRemove(name, peer());
+      case "peer.move": return this.moveDialog(name, [peer()], null);
       case "pane.focus": if (t.pane) this.send({ op: "focus", id: `${name}/${t.pane}` }); return;
       case "pane.close": return this.paneClose(project(), t);
       default: log(`unknown action ${a}`);
@@ -1696,6 +1700,41 @@ class Driver {
   private async peerTakeover(name: string, repo: string): Promise<void> {
     if (!(await this.confirm(`Take over ${repo}?`, "A Claude session my-claude did not start is running in that checkout. It is stopped, and the peer launched in its place.", "Take over"))) return;
     await this.work(name, `taking over ${repo}…`, () => core.takeover(name, repo));
+  }
+
+  // A repo, or a whole project (a merge), dropped on another project in the list.
+  private async onDrop(node: string, onto: string): Promise<void> {
+    if (!onto.startsWith("p:")) return;
+    const to = onto.slice(2), r = /^r:([^/]+)\/(.+)$/.exec(node);
+    if (r) return this.moveDialog(r[1], [r[2]], to);
+    if (node.startsWith("p:") && node.slice(2) !== to) return this.moveDialog(node.slice(2), load(node.slice(2)).peers.map((x) => x.repo), to);
+  }
+
+  // Repos to another project here, once the user says yes. Only the records change: each keeps
+  // its folder and conversation, and its session relaunches there. No `to`: the dialog picks it.
+  private async moveDialog(from: string, repos: string[], to: string | null): Promise<void> {
+    if (!repos.length) throw new Error(`${from} has no repos to move`);
+    const others = listProjects().map((p) => p.name).filter((n) => n !== from);
+    if (!others.length) throw new Error("there is no other project to move it to");
+    const s = this.snap(from);
+    const busy = repos.filter((r) => { const x = s?.peers.find((p) => p.repo === r); return !!x?.pane && x.attn !== "wait"; });
+    const one = repos.length === 1;
+    const text = [
+      `${one ? `${repos[0]} leaves` : `Every repo of ${from} leaves`} ${from} for ${to ?? "the project picked below"}. Only the records change: ${one ? "its folder and conversation stay as they are, and its session relaunches" : "their folders and conversations stay as they are, and their sessions relaunch"} there.`,
+      busy.length ? `${busy.join(", ")} ${busy.length > 1 ? "are" : "is"} in the middle of a turn, which the relaunch cuts off.` : "",
+      one ? "" : `${from} stays, empty, until you delete it.`,
+    ].filter(Boolean).join("\n\n");
+    const props: Dict = to ? {} : { to: { type: "string", title: "To", enum: others } };
+    for (const r of repos) props[`name:${r}`] = { type: "string", title: one ? "Name there" : `${r} there as`, ...(to ? { default: core.moveName(from, r, to) } : { placeholder: `${r}, or ${r}-${from} if taken` }) };
+    const v = await this.ask({ title: one ? `Move ${repos[0]}${to ? ` to ${to}` : ""}?` : `Merge ${from} into ${to}?`, text, ok: one ? "Move" : "Merge", schema: { type: "object", order: Object.keys(props), properties: props } });
+    if (!v) return;
+    const dest = to ?? String(v.to ?? "");
+    if (!dest) throw new Error("no project picked to move it to");
+    await this.work(dest, `moving ${repos.join(", ")} to ${dest}…`, async () => {
+      for (const r of repos) await core.movePeer(from, r, dest, { name: String(v[`name:${r}`] ?? "") });
+      this.notify(`moved ${repos.join(", ")} from ${from} to ${dest}`);
+      this.requestSync();
+    });
   }
 
   private async peerRemove(name: string, repo: string): Promise<void> {

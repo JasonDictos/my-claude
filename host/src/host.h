@@ -362,6 +362,11 @@ private:
   class QLabel* caption_ = nullptr; // this machine's section header ("PROJECTS @ <host>")
   bool hereFolded_ = false;
   bool treeHeld_ = false; // a list update waiting for the name being edited in it
+  bool treeDragging_ = false, treePending_ = false; // a list update waits for a drag in it to end
+  QString dropHover_; // the project a drag in the list is over, marked
+  bool treeDragEvent(QObject* o, QEvent* e);
+  bool canDrop(const QString& node, const QString& onto) const;
+  void treeDrop(const QString& node, const QString& onto);
   bool menuHover_ = false; // the mouse moved over the Alt-shown menu bar
   class QFrame* preview_ = nullptr; // a terminal, live, while the mouse rests on its entry
   class QLabel* previewHead_ = nullptr;

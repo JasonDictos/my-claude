@@ -62,6 +62,7 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QDropEvent>
 #include <QSizeGrip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -564,6 +565,9 @@ Host::Host(const QString& socketPath, const QString& driverCmd, QWidget* parent)
   tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   tree_->setContextMenuPolicy(Qt::CustomContextMenu);
   tree_->installEventFilter(this);
+  // a repo or a project dragged onto another project: the driver asks, then moves it there
+  tree_->setDragDropMode(QAbstractItemView::DragDrop);
+  tree_->setDefaultDropAction(Qt::CopyAction);
   {
     // a dense bar of the common operations over the list (View → Toolbar, or the caption's menu)
     auto* side = new QWidget(dock_);
@@ -1174,6 +1178,7 @@ void Host::handle(const QJsonObject& m, QLocalSocket* from) {
     if (PlanPanel* p = plans_.take(id)) p->deleteLater();
     return;
   }
+  if (op == "drop" && qEnvironmentVariableIsSet("MC_TERM_TEST")) { treeDrop(m.value("node").toString(), m.value("onto").toString()); return; } // tests: what a mouse drop does
   if (op == "plan-select" && qEnvironmentVariableIsSet("MC_TERM_TEST")) { // tests: a passage dragged over, the ask box clicked
     if (PlanPanel* p = plans_.value(id)) p->select(m.value("text").toString());
     return;
@@ -3003,6 +3008,12 @@ void Host::setTree(const QJsonArray& nodes) {
     if (n.contains("section")) { it->setData(0, kSectionRole, true); it->setData(0, kHostRole, n.value("section").toString()); }
     if (id.startsWith("p:")) { QFont f = it->font(0); f.setBold(true); it->setFont(0, f); } // a project: bold in its colour
     if (n.contains("name")) { it->setFlags(it->flags() | Qt::ItemIsEditable); it->setData(0, kNameRole, n.value("name").toString()); it->setData(0, kNameMaxRole, n.value("nameMax").toInt()); }
+    {
+      Qt::ItemFlags fl = it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+      if (n.value("drag").toBool()) fl |= Qt::ItemIsDragEnabled;
+      if (n.value("drop").toBool()) fl |= Qt::ItemIsDropEnabled;
+      it->setFlags(fl);
+    }
     if (n.contains("can")) { QSet<QString> can; for (const auto& c : n.value("can").toArray()) can << c.toString(); nodeCan_.insert(id, can); }
     if (n.contains("icon")) {
       const QString kind = n.value("icon").toString(), state = n.value("state").toString();
@@ -3359,6 +3370,59 @@ void Host::sidebarFocus() {
 
 // Keys in the sidebar: Esc goes back to the pane, Enter activates, and a single letter
 // runs the selected entry's action with that key (the old menu's a, x, u, d...).
+// A drag in the list: a repo or project onto another project of its machine is taken, nothing else.
+// Accepted as a copy: after a move Qt would take the dragged row out of the list itself.
+bool Host::treeDragEvent(QObject* o, QEvent* e) {
+  if (!tree_ || o != tree_->viewport()) return false;
+  const QEvent::Type t = e->type();
+  if (t != QEvent::DragEnter && t != QEvent::DragMove && t != QEvent::DragLeave && t != QEvent::Drop) return false;
+  const auto mark = [this](const QString& id) {
+    if (id == dropHover_) return;
+    if (QTreeWidgetItem* was = nodeItems_.value(dropHover_)) was->setBackground(0, QBrush());
+    dropHover_ = id;
+    if (QTreeWidgetItem* it = nodeItems_.value(id)) it->setBackground(0, palette().color(QPalette::Highlight));
+  };
+  const auto ended = [this, mark] {
+    mark(QString());
+    treeDragging_ = false;
+    if (treePending_) { treePending_ = false; QTimer::singleShot(0, this, [this] { rebuildTree(); }); }
+  };
+  if (t == QEvent::DragLeave) { ended(); return true; }
+  auto* de = static_cast<QDropEvent*>(e);
+  QTreeWidgetItem* src = de->source() == tree_ ? tree_->selectedItems().value(0, tree_->currentItem()) : nullptr;
+  QTreeWidgetItem* at = tree_->itemAt(de->position().toPoint());
+  const QString node = src ? src->data(0, Qt::UserRole).toString() : QString(), onto = at ? at->data(0, Qt::UserRole).toString() : QString();
+  const bool ok = src && canDrop(node, onto);
+  de->setDropAction(Qt::CopyAction);
+  if (t == QEvent::DragEnter) {
+    treeDragging_ = src != nullptr;
+    src ? de->accept() : de->ignore();
+    return true;
+  }
+  if (t == QEvent::DragMove) {
+    mark(ok ? onto : QString());
+    ok ? de->accept() : de->ignore();
+    return true;
+  }
+  ended();
+  de->accept();
+  if (ok) treeDrop(node, onto);
+  return true;
+}
+
+// Onto another project of the same machine, and not the one it is already in.
+bool Host::canDrop(const QString& node, const QString& onto) const {
+  QTreeWidgetItem* s = nodeItems_.value(node);
+  QTreeWidgetItem* o = nodeItems_.value(onto);
+  if (!s || !o || s == o || s->parent() == o) return false;
+  if (!(s->flags() & Qt::ItemIsDragEnabled) || !(o->flags() & Qt::ItemIsDropEnabled)) return false;
+  return tagOf(node) == tagOf(onto);
+}
+
+void Host::treeDrop(const QString& node, const QString& onto) {
+  if (canDrop(node, onto)) emitEvent({{"ev", "drop"}, {"node", node}, {"onto", onto}});
+}
+
 bool Host::eventFilter(QObject* o, QEvent* e) {
   if (!userActed_ && (e->type() == QEvent::KeyPress || e->type() == QEvent::MouseButtonPress) && e->spontaneous()) userActed_ = true;
   if (dockEvent(o, e)) return true;
@@ -3371,6 +3435,7 @@ bool Host::eventFilter(QObject* o, QEvent* e) {
     }
   }
   if (pathEvent(o, e)) return true;
+  if (treeDragEvent(o, e)) return true;
   // typing means the eyes are elsewhere: the preview of the entry under the mouse goes
   if ((e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride) && preview_ && preview_->isVisible()) hidePreview();
   // an entry with a live preview needs no tooltip as well: its details head the preview
@@ -3931,7 +3996,7 @@ bool Host::routeEvent(const QJsonObject& ev, const QString& tag, QJsonObject* ou
   }
   if (owner != tag) return false;
   QJsonObject e = ev;
-  for (const char* k : {"id", "tab", "node"}) if (e.value(k).isString() && !e.value(k).toString().isEmpty()) e[k] = untagName(e.value(k).toString(), tag);
+  for (const char* k : {"id", "tab", "node", "onto"}) if (e.value(k).isString() && !e.value(k).toString().isEmpty()) e[k] = untagName(e.value(k).toString(), tag);
   *out = e;
   return true;
 }
@@ -3945,6 +4010,9 @@ QStringList Host::tmuxFor(const QString& key, QString* session) const {
 }
 
 void Host::rebuildTree() {
+  // rows swapped under a drag would drop it elsewhere; a drag that ended unseen (no button down) is over
+  if (treeDragging_ && QGuiApplication::mouseButtons() != Qt::NoButton) { treePending_ = true; return; }
+  treeDragging_ = false;
   // redrawn, the list would drop an editor open in it (F2) and whatever is being typed
   treeHeld_ = false;
   if (tree_) for (const QLineEdit* ed : tree_->viewport()->findChildren<QLineEdit*>()) treeHeld_ = treeHeld_ || ed->isVisible();

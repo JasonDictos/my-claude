@@ -418,8 +418,9 @@ export async function addRepo(name: string, line: string, o: { role?: Role; mode
 export async function rmPeer(name: string, repo: string, o: { force?: boolean; wait?: boolean } = {}): Promise<string> {
   const p = load(name);
   const peer = peerOf(p, repo);
-  const slot = join(PROJECTS, name, repo);
-  const isClone = !!lstatSync(slot, { throwIfNoEntry: false })?.isDirectory();
+  const clone = cloneOf(name, peer);
+  const slot = clone ?? join(PROJECTS, name, repo);
+  const isClone = !!clone && existsSync(clone);
   if (isClone && !o.force) {
     const why = await losses(slot);
     if (why.length) die(`${repo}: ${why.join(", ")}; --force deletes it anyway`);
@@ -455,6 +456,46 @@ export async function rmPeer(name: string, repo: string, o: { force?: boolean; w
   return left ?? "clone deleted";
 }
 
+// The name a repo gets in `to`: its own, or `<repo>-<from>` when `to` has one by that name.
+export function moveName(from: string, repo: string, to: string): string {
+  return load(to).peers.some((x) => x.repo === repo) ? `${repo}-${from}` : repo;
+}
+
+// A repo to another project on this machine, as it is: the record moves, the folder and the
+// conversation stay (Claude keys a conversation by its folder's path).
+export async function movePeer(from: string, repo: string, to: string, o: { name?: string } = {}): Promise<Peer> {
+  if (from === to) die(`${repo} is already in ${to}`);
+  const src = load(from), dst = load(to);
+  const peer = peerOf(src, repo);
+  const name = o.name?.trim() || moveName(from, repo, to);
+  if (!NAME_RE.test(name)) die(`bad peer name '${name}'`);
+  if (dst.peers.some((x) => x.repo === name)) die(`peer '${name}' already in ${to}`);
+  if (dst.peers.some((x) => x.path === peer.path)) die(`${peer.path} already in ${to}`);
+  // gone from the source before the target starts a Claude on the same conversation
+  if (await tmux.sessionUp(from)) {
+    const pane = await tmux.paneOf(from, repo);
+    if (pane) {
+      await killOccupant(peer.path, whoOf(src, peer));
+      await tmux.killPane(pane);
+    }
+    await closeShellPanes(from, repo);
+  }
+  src.peers = src.peers.filter((x) => x.repo !== repo);
+  if (src.lead === repo) src.lead = null;
+  clearAttention(from, repo);
+  save(src);
+  const moved: Peer = { ...peer, repo: name, role: "peer" }; // the target has its own lead
+  dst.peers.push(moved);
+  save(dst);
+  await syncGroupNow(from);
+  await syncGroupNow(to);
+  await tellGroup(src, `${repo} moved to the project ${to}; it is no longer in this one.`);
+  await tellGroup(dst, `${name} joined the project from ${from}, at ${peer.path}, with its conversation.`);
+  await refreshStatus(src);
+  if (await tmux.sessionUp(to)) await bring(dst, moved, true);
+  return moved;
+}
+
 // What deleting a clone would lose, in words; none when everything in it is pushed.
 export async function losses(path: string): Promise<string[]> {
   const git = (args: string[]) => sh("git", ["-c", "safe.directory=*", "-C", path, ...args], { ok: true });
@@ -487,7 +528,8 @@ export async function losses(path: string): Promise<string[]> {
 
 // What removing a peer would lose: only a clone of the project's is deleted.
 export async function peerLosses(name: string, repo: string): Promise<string[]> {
-  return clonesOf(name).includes(repo) ? await losses(join(PROJECTS, name, repo)) : [];
+  const clone = cloneOf(name, peerOf(load(name), repo));
+  return clone && existsSync(clone) ? await losses(clone) : [];
 }
 
 // Per clone of the project's, what deleting it would lose (only the ones that would lose something).
@@ -521,16 +563,39 @@ export async function sweepDeleting(): Promise<void> {
   await Promise.all(readdirSync(DELETING()).map((d) => wipe(join(DELETING(), d))));
 }
 
-// Real (non-symlink) repo dirs under the project tree: fresh clones that may hold work.
+// The entries of a project's folder, split: `keep` (names) are those another project's repo is
+// or lives in (a moved repo keeps its folder where it was); the rest go with the project.
+export function projectPaths(name: string): { remove: string[]; keep: string[] } {
+  const dir = join(PROJECTS, name);
+  if (!existsSync(dir)) return { remove: [], keep: [] };
+  const real = realpathSync(dir);
+  const theirs = listProjects().filter((q) => q.name !== name).flatMap((q) => q.peers.map((x) => x.path));
+  const out = { remove: [] as string[], keep: [] as string[] };
+  for (const f of readdirSync(dir)) {
+    const at = join(real, f);
+    (theirs.some((t) => t === at || t.startsWith(at + "/")) ? out.keep : out.remove).push(f);
+  }
+  return out;
+}
+
+// Real (non-symlink) repo dirs under the project tree that go with it: fresh clones that may hold work.
 export function clonesOf(name: string): string[] {
   const dir = join(PROJECTS, name);
-  if (!existsSync(dir)) return [];
   // dot folders are my-claude's own (.my-claude: symbol indexes, .attn: agent states), no clones
-  return readdirSync(dir).filter((f) => {
+  return projectPaths(name).remove.filter((f) => {
     if (f.startsWith(".")) return false;
     const st = lstatSync(join(dir, f));
     return st.isDirectory() && !st.isSymbolicLink();
   });
+}
+
+// A peer's clone folder, or null when it is linked in from elsewhere: a clone sits in a project's
+// folder under projects/ (its own, or the one it was moved from), a link is a symlink there.
+export function cloneOf(name: string, peer: Peer): string | null {
+  const projects = realpathSync(PROJECTS);
+  if (peer.path.startsWith(projects + "/") && peer.path.slice(projects.length + 1).split("/").length === 2) return peer.path;
+  const slot = join(PROJECTS, name, peer.repo);
+  return lstatSync(slot, { throwIfNoEntry: false })?.isDirectory() ? slot : null;
 }
 
 export function setGoal(name: string, goal: string): void {
@@ -607,7 +672,7 @@ export async function deleteProject(name: string, force = false): Promise<{ reco
   await tmux.killSession(name);
   const dirs = [...clonesOf(name), ".my-claude"].map((d) => join(PROJECTS, name, d)).filter((d) => existsSync(d));
   const done = Promise.all(dirs.map((d) => discard(d))).then((r) => r.filter((x): x is string => !!x));
-  const record = remove(name);
+  const record = remove(name, projectPaths(name).keep);
   if (peers.available()) void peers.deleteGroup(GROUP(name));
   return { record, done };
 }
@@ -686,7 +751,7 @@ export async function readd(name: string, repo: string, log?: (s: string) => voi
   }
   const slot = join(PROJECTS, name, repo);
   const st = lstatSync(slot, { throwIfNoEntry: false });
-  if (!st && realpathSync(r.path) !== slot) symlinkSync(r.path, slot);
+  if (!st && !cloneOf(name, r)) symlinkSync(r.path, slot); // a clone (here, or where it moved from) needs no link
   const { when: _when, ...peer } = r;
   peer.role = "peer";
   trustPath(peer.path);
