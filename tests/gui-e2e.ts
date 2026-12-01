@@ -242,9 +242,10 @@ if (conTmux() !== "console1,build") fail("two consoles must never share a name",
 // each console an entry of its own under Consoles: renamed there (F2), a click goes to it
 const conNode = (x: any, id: string) => x.nodes.find((n: any) => n.id === `c:${id}`);
 await u.shows("console1 and build listed under Consoles", (x) => conNode(x, c1.id)?.label === "console1" && conNode(x, c2.id)?.label === "build");
-u.send({ op: "emit", event: { ev: "rename", node: `c:${c2.id}`, name: "logs" } });
-await u.shows("build renamed from the list", (x) => ctabs(x) === "console1,logs" && conNode(x, c2.id)?.label === "logs");
-if (conTmux() !== "console1,logs") fail("a console renamed in the list should carry the name in tmux", conTmux());
+// any name a person types, spaces and all
+u.send({ op: "emit", event: { ev: "rename", node: `c:${c2.id}`, name: "fedora upgrade" } });
+await u.shows("build renamed from the list", (x) => ctabs(x) === "console1,fedora upgrade" && conNode(x, c2.id)?.label === "fedora upgrade");
+if (conTmux() !== "console1,fedora upgrade") fail("a console renamed in the list should carry the name in tmux", conTmux());
 u.send({ op: "emit", event: { ev: "rename", node: `c:${c2.id}`, name: "build" } });
 await u.shows("and back", (x) => ctabs(x) === "console1,build");
 u.send({ op: "sidebar" }); u.send({ op: "sidebar", select: `c:${c2.id}` });
