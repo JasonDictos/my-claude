@@ -86,7 +86,7 @@ maximised, shownIn[], current, tabs[]}`.
 | `tab` | `tab`, `color`, `focus`, `close`, or `cycle: ±1` | A tab's colour (also the hue of its terminals), focus, close; or step through the tabs. |
 | `tabs` | `order[]` | The order of the tabs. |
 | `zoom` / `minimise` | `id`, `on` | One pane over the whole tab; a pane parked as a button under the grid. |
-| `tree` | `nodes[]`, `select` | The sidebar: `{id, label, icon, state, badge, dot, dotColor, color, bold, dim, tooltip, actions[], children[]}`. `state` (an agent's: `work`, `ask`, `wait`, or empty) picks its icon's picture; `work` animates. |
+| `tree` | `nodes[]`, `select` | The sidebar: `{id, label, icon, state, badge, dot, dotColor, color, bold, dim, tooltip, actions[], children[]}`. `state` (an agent's: `work`, `ask`, `wait`, or empty) picks its icon's picture; `work` animates. `drag: true` lets the user drag the entry, `drop: true` lets one be dropped on it (see `drop`). |
 | `sidebar` | `select` | Select an entry, or move the keyboard to the list (and back). |
 | `menu` | `menus[]` | The menu bar: `{title, items[{id, label, shortcuts[], key} or {separator}]}`. `host.*` ids are done by the window, the rest come back as `action`. |
 | `ask` | `id`, `title`, `text`, `schema`, `values`, `ok`, `cancel` | A form dialog from a JSON Schema; the reply is an `answer` event. |
@@ -135,6 +135,7 @@ state is in) · `exited {id, reason}` (its program or pane ended; the terminal i
 removed) · `closed {id}` · `reattached {session}` · `fell-behind {id}` · `focused {id, tab}` · `tab {tab}` ·
 `tab-close {tab}` (the user clicked a tab's ×: the driver decides) · `select {node}` /
 `activate {node}` (click; Enter or double-click) · `action {action, node, id, tab}` ·
+`drop {node, onto}` (an entry with `drag` dropped on another with `drop`, of the same machine, not its own parent) ·
 `answer {id, values | cancelled}` · `plan-ask {id, path, selection, question}` (Enter in a plan's ask box; `selection` the passage selected, lines joined by `\n`) · `plan-closed {id}` · `settings {values}` · `settings-open` ·
 `minimised {id, on}` · `note {id, title, body}` (a program asked the terminal to
 notify) · `scrollback-dropped {id, lines}` · `bell {id}` · `title {id, title}` ·
