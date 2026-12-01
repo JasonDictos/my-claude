@@ -788,7 +788,7 @@ class Driver {
       { title: "&my-claude", items: [
         item("app.new", "New project…", [], "n"),
         ...this.profileActions().map((a) => item(`profile.${a.key}`, `${a.label}…`, [], a.key)),
-        item("app.undelete", "Undelete a project…", [], "u"), sep,
+        item("app.undelete", "Undelete a project…", [], "u"), item("app.made", "PRs and repos made…", ["Ctrl+Shift+G"], "g"), sep,
         { label: "Connect", items: [
           ...Object.entries((config().gui?.hosts ?? {}) as Record<string, { dest?: string; port?: number }>).sort(([a], [b]) => a.localeCompare(b))
             .map(([n, h]) => ({ id: `app.connect:${n}`, label: `${n}    ${h.dest}${h.port ? `:${h.port}` : ""}` })),
@@ -1186,6 +1186,7 @@ class Driver {
     }
     switch (a) {
       case "app.new": return this.newProject();
+      case "app.made": return this.madeList();
       case "app.machines": return this.machines();
       case "app.disconnect": {
         const names = Object.keys(config().gui?.hosts ?? {});
@@ -1706,6 +1707,22 @@ class Driver {
   private async peerTakeover(name: string, repo: string): Promise<void> {
     if (!(await this.confirm(`Take over ${repo}?`, "A Claude session my-claude did not start is running in that checkout. It is stopped, and the peer launched in its place.", "Take over"))) return;
     await this.work(name, `taking over ${repo}…`, () => core.takeover(name, repo));
+  }
+
+  // Ctrl+Shift+G: every PR and repo the agents here created, newest first; the one picked (or
+  // highlighted) opens in the browser.
+  private async madeList(): Promise<void> {
+    const all = (await import("./made.ts")).allMade();
+    if (!all.length) { this.notify("no PRs or repos made yet (my-claude made --scan reads the older conversations)"); return; }
+    const what = (m: { kind: string; url: string }) => {
+      const [, , , org, repo, , n] = m.url.split("/");
+      return m.kind === "pr" ? `${org}/${repo}#${n}` : `${org}/${repo}`;
+    };
+    const v = await this.ask({ title: "Made by the agents", ok: "Open", schema: { type: "object", properties: {
+      pick: { type: "array", format: "picker", title: "PRs and repos, newest first", columns: ["What", "Title", "By", "When"],
+        enum: all.map((m) => m.url), enumRows: all.map((m) => [what(m), m.title ?? "", `${m.project}/${m.repo}`, new Date(m.when).toLocaleString()]),
+        description: "Type to find; Enter opens the one highlighted in the browser (tick several to open them all)." } } } });
+    for (const url of ([] as unknown[]).concat(v?.pick ?? []).map(String).filter((u) => /^https:\/\//.test(u))) this.send({ op: "browse", url });
   }
 
   // A repo, or a whole project (a merge), dropped on another project in the list.

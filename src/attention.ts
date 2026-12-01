@@ -33,7 +33,8 @@ export function projectAttention(name: string, repos: string[]): Attention {
 }
 
 // What --settings gets: hooks that keep the file current for this peer.
-export function attentionSettings(name: string, repo: string): string {
+// `made`: the command that records what a Bash call created on GitHub (it reads the hook's JSON).
+export function attentionSettings(name: string, repo: string, made?: string): string {
   const f = shq(file(name, repo));
   const set = (v: string) => ({ type: "command", command: `mkdir -p ${shq(dir(name))} && printf ${v} > ${f}` });
   // Stop never comes for an interrupted turn, nor for a session that died: "work" ends there too
@@ -43,7 +44,9 @@ export function attentionSettings(name: string, repo: string): string {
       Notification: [{ matcher: "permission_prompt|elicitation_dialog", hooks: [set("ask")] }, { matcher: "idle_prompt", hooks: [idle] }],
       Stop: [{ hooks: [set("wait")] }],
       UserPromptSubmit: [{ hooks: [set("work")] }],
-      PostToolUse: [{ hooks: [set("work")] }],
+      PostToolUse: [{ hooks: [set("work")] }, ...(made ? [{ matcher: "Bash", hooks: [{ type: "command",
+        // a shell test first: only a create starts my-claude, every other command costs nothing
+        command: `j=$(cat); case "$j" in *"gh pr create"*|*"gh repo create"*) printf '%s' "$j" | ${made};; esac; true` }] }] : [])],
       // not on "compact": that one comes mid-turn
       SessionStart: [{ matcher: "startup|resume", hooks: [idle] }],
     },

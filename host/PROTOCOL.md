@@ -83,6 +83,7 @@ maximised, shownIn[], current, tabs[]}`.
 | `plan` | `id`, `tab`, `path`, `agent`, `text` | A plan agent pane `id` asked the user to read: Markdown in a panel over `tab` only; again for the same `id`: reloaded, scroll kept. |
 | `plan-close` | `id` | Its plan panel goes. |
 | `copy` | `text` | Onto the clipboard, said in the status bar. |
+| `browse` | `path` or `url` | A folder in the desktop's file manager (another machine's over sftp), or a web page in the browser. |
 | `tab` | `tab`, `color`, `focus`, `close`, or `cycle: ±1` | A tab's colour (also the hue of its terminals), focus, close; or step through the tabs. |
 | `tabs` | `order[]` | The order of the tabs. |
 | `zoom` / `minimise` | `id`, `on` | One pane over the whole tab; a pane parked as a button under the grid. |

@@ -380,6 +380,16 @@ out=$(mc add ports "$tmp/srv2" --port http 2>&1) && fail "a bad port was taken: 
 echo "$out" | grep -q "http" || fail "should name the bad port: $out"
 [ "$(bun -e 'const c = await import(process.argv[1]); console.log(c.launchCtx("ports", "srv").ports.join(" "))' "$MY_CLAUDE_ROOT/src/core.ts")" = "20808 8080:80" ] || fail "the profile should get the ports"
 mc delete ports >/dev/null
+# What an agent creates on GitHub lands on its repo's record, from the hook after its Bash calls;
+# any other command records nothing
+mkdir -p "$tmp/mk1"; mc new mk >/dev/null; mc add mk "$tmp/mk1" >/dev/null
+made_hook=$(bun -e 'const c = await import(process.argv[1]); const a = c.launchCtx("mk", "mk1").args; console.log(a[a.indexOf("--settings") + 1]);' "$MY_CLAUDE_ROOT/src/core.ts" | jq -r '.hooks.PostToolUse[] | select(.matcher == "Bash") | .hooks[].command')
+[ -n "$made_hook" ] || fail "no hook after the agent's Bash calls"
+printf '%s' '{"session_id":"s9","tool_name":"Bash","tool_input":{"command":"gh pr create --title \"Ship it\" --fill"},"tool_response":{"stdout":"https://github.com/acme/web/pull/42\n","stderr":""}}' | sh -c "$made_hook"
+printf '%s' '{"session_id":"s9","tool_name":"Bash","tool_input":{"command":"gh pr view 7"},"tool_response":{"stdout":"https://github.com/acme/web/pull/7\n"}}' | sh -c "$made_hook"
+[ "$(jq -c '[.peers[0].made[] | [.kind, .url, .title, .session]]' "$MY_CLAUDE_ROOT/projects/mk/project.json")" = '[["pr","https://github.com/acme/web/pull/42","Ship it","s9"]]' ] || fail "the PR made should be recorded, and only it: $(jq -c .peers[0].made "$MY_CLAUDE_ROOT/projects/mk/project.json")"
+mc made mk | grep -q "https://github.com/acme/web/pull/42.*Ship it.*mk/mk1" || fail "my-claude made should list it: $(mc made mk)"
+mc delete mk >/dev/null
 # Consoles come back after tmux dies (a reboot): names, order, folders, and each one's scrollback
 # above a new prompt. Closed while tmux lives, they stay closed.
 cons() { bun -e "const c = await import('$MY_CLAUDE_ROOT/src/consoles.ts'); $1"; }

@@ -1017,6 +1017,18 @@ await host!.exited;
     cli("delete", "mvx", "--force"); cli("delete", "mvy", "--force");
     await u.shows("both gone", (x) => !has(x, "p:mvx") && !has(x, "p:mvy"));
   }
+  // Ctrl+Shift+G: the PRs and repos the agents made, newest first; the one picked opens in the browser
+  {
+    const rec = record("demo");
+    rec.peers[0].made = [{ kind: "pr", url: "https://github.com/acme/web/pull/42", title: "Ship it", session: "s9", when: Date.now() - 60000 },
+      { kind: "pr", url: "https://github.com/acme/web/pull/43", title: "Then this", session: "s9", when: Date.now() }];
+    writeFileSync(join(root, "projects", "demo", "project.json"), JSON.stringify(rec, null, 2));
+    await key("Shift"); // the window active again after the dialogs before
+    await key("Ctrl+Shift+G");
+    await u.shows("the list of what was made", (x) => x.asks.length > 0);
+    await u.answer({ pick: ["https://github.com/acme/web/pull/42"] });
+    await u.shows("the PR picked, opened in the browser", (x) => x.opened === "https://github.com/acme/web/pull/42");
+  }
   // Last: offscreen, a window shown again does not come back active.
   // The show/hide key takes an open dialog away with the window and brings both back; while
   // hidden, a working agent's frames still step (on Wayland it never learns it is back on screen).

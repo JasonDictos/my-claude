@@ -1077,7 +1077,7 @@ function claudeArgs(name: string, peer: Peer): string[] {
   if (peer.model) args.push("--model", peer.model);
   args.push("--name", `${name}/${peer.repo}`);
   args.push("--append-system-prompt", projectBrief(load(name), peer));
-  args.push("--settings", attentionSettings(name, peer.repo));
+  args.push("--settings", attentionSettings(name, peer.repo, `${shq(CLI)} _made ${shq(name)} ${shq(peer.repo)}`));
   args.push("--mcp-config", mcpConfig(ROOT, CONFIG_DIR));
   // after "--": --mcp-config takes every argument up to the next option, a prompt included
   if (peer.kickoff && args[0] === "--session-id") args.push("--", peer.kickoff);

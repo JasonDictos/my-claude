@@ -20,6 +20,7 @@ const USAGE = `usage: my-claude [cui] [--remote user@host] <command> [args]   (n
   rm     <project> <repo> [--force]      its clone is deleted (a linked repo only unlinked); readd: same path and conversation
   readd  <project> [<repo>]              re-add a removed repo (no repo: list what was removed)
   move   <from> <repo> <to> [--name N]  the repo to another project here: same folder, same conversation
+  made   [<project>] [--scan] [--json]   the PRs and repos the agents created (--scan: read their conversations too)
   up     <project> [--no-attach] [--takeover]   --takeover: a conversation open in a Claude started elsewhere moves here
   attach <project> [<repo>]
   down   <project>
@@ -167,6 +168,20 @@ async function main(argv: string[]): Promise<number> {
       if (!words.length) usage();
       return core.addRepos(project, words.join(" "), { ...o, log: console.log })
         .then(async (peers) => { for (const peer of peers) console.log(`added ${peer.repo} (${peer.role}) to ${project} at ${peer.path}`); await core.syncGroupNow(project); return 0; });
+    }
+    case "_made": // the hook after an agent's Bash call, its JSON on stdin
+      if (rest.length !== 2) usage();
+      (await import("./made.ts")).fromHook(rest[0], rest[1], await Bun.stdin.text());
+      return 0;
+    case "made": {
+      const made = await import("./made.ts");
+      const { opts, pos } = parse(rest, [], ["--scan", "--json"]);
+      if (opts.scan) console.error(`${made.scanAll()} more found in the agents' conversations`);
+      const all = made.allMade().filter((m) => !pos[0] || m.project === pos[0]);
+      if (opts.json) console.log(JSON.stringify(all));
+      else if (!all.length) console.log("nothing made yet");
+      else console.log(table(all.map((m) => [new Date(m.when).toISOString().slice(0, 16).replace("T", " "), m.kind, m.url, m.title ?? "", `${m.project}/${m.repo}`])));
+      return 0;
     }
     case "move": {
       const { opts, pos } = parse(rest, ["--name"]);
