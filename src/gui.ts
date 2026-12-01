@@ -9,6 +9,7 @@ import { readFile, stat } from "node:fs/promises";
 import * as core from "./core.ts";
 import * as tmux from "./tmux.ts";
 import * as consoles from "./consoles.ts";
+import { daemonCall } from "./daemon.ts";
 import * as review from "./review.ts";
 import { attention, attentionMark, clearAttention, type Attention } from "./attention.ts";
 import { COLOR_CHOICES, PALETTE } from "./colors.ts";
@@ -354,6 +355,7 @@ class Driver {
   private syncAgain = false;
   private first = true;
   private adopted = false;
+  private keepConsoles = false; // no daemon keeps the consoles' record: this driver does
 
   constructor(private sock: string) {}
 
@@ -379,6 +381,9 @@ class Driver {
     this.adopted = this.terms.size > 0;
     log(`driver up on ${this.sock}${this.adopted ? `, taking over ${this.terms.size} terminals` : ""}`);
     this.send({ op: "busy", text: "" });
+    // the window came up before the daemon (or without one): the consoles back after tmux died
+    this.keepConsoles = !(await daemonCall({ op: "ping" }, 1500).catch(() => null));
+    await consoles.restore().then((n) => n && log(`consoles: ${n} brought back`), (e) => log(`consoles: not brought back: ${errText(e)}`));
     await this.sync(); // know the projects before acting on anything held for us
     this.send({ op: "driver" });
     const timer = setInterval(() => this.requestSync(), POLL_MS);
@@ -491,6 +496,7 @@ class Driver {
     if (this.syncing) { this.syncAgain = true; return; }
     this.syncing = true;
     try {
+      if (this.keepConsoles) void consoles.keep().catch((e) => log(`consoles: not saved: ${errText(e)}`));
       await this.look();
     } finally {
       this.syncing = false;

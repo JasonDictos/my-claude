@@ -380,4 +380,31 @@ out=$(mc add ports "$tmp/srv2" --port http 2>&1) && fail "a bad port was taken: 
 echo "$out" | grep -q "http" || fail "should name the bad port: $out"
 [ "$(bun -e 'const c = await import(process.argv[1]); console.log(c.launchCtx("ports", "srv").ports.join(" "))' "$MY_CLAUDE_ROOT/src/core.ts")" = "20808 8080:80" ] || fail "the profile should get the ports"
 mc delete ports >/dev/null
+# Consoles come back after tmux dies (a reboot): names, order, folders, and each one's scrollback
+# above a new prompt. Closed while tmux lives, they stay closed.
+cons() { bun -e "const c = await import('$MY_CLAUDE_ROOT/src/consoles.ts'); $1"; }
+cons 'await c.open()' >/dev/null; p2=$(cons 'console.log(await c.open())')
+cons "await c.rename('$p2', 'fedora upgrade')"
+tmux send-keys -t "$p2" "cd $tmp/r1 && echo before-the-reboot" Enter
+for _ in $(seq 50); do [ "$(tmux display -p -t "$p2" '#{pane_current_path}')" = "$tmp/r1" ] && break; sleep 0.1; done
+cons 'await c.keep(true)'
+tmux kill-server; sleep 0.3; tmux new-session -d -s other  # a new server, as after a reboot
+[ "$(cons 'console.log(await c.restore())')" = 2 ] || fail "both consoles should come back"
+[ "$(cons 'console.log(await c.restore())')" = 0 ] || fail "a second restore should find them up"
+[ "$(tmux list-windows -t =my-claude-consoles -F '#{window_name}' | paste -sd,)" = "console1,fedora upgrade" ] || fail "their names and order: $(tmux list-windows -t =my-claude-consoles -F '#{window_name}' | paste -sd,)"
+q=$(tmux list-panes -s -t =my-claude-consoles -F '#{window_name}=#{pane_id}' | sed -n 's/^fedora upgrade=//p')
+for _ in $(seq 50); do tmux capture-pane -p -S - -t "$q" | grep -q '^before-the-reboot' && break; sleep 0.1; done
+tmux capture-pane -p -S - -t "$q" | grep -q '^before-the-reboot' || fail "the scrollback should be back: $(tmux capture-pane -p -S - -t "$q" | head -5)"
+[ "$(tmux display -p -t "$q" '#{pane_current_path}')" = "$tmp/r1" ] || fail "it should be back in its folder, not $(tmux display -p -t "$q" '#{pane_current_path}')"
+tmux send-keys -t "$q" "echo still-a-shell" Enter
+for _ in $(seq 50); do tmux capture-pane -p -t "$q" | grep -q '^still-a-shell' && break; sleep 0.1; done
+tmux capture-pane -p -t "$q" | grep -q '^still-a-shell' || fail "a restored console should be a working shell"
+# closed on purpose, the last one included: tmux stays up, nothing comes back
+tmux kill-session -t other
+cons 'for (const x of await c.list()) await c.close(x.pane)'
+tmux list-sessions >/dev/null 2>&1 || fail "closing the last console should not take tmux with it"
+cons 'await c.keep(true)'
+tmux kill-server; sleep 0.3; tmux new-session -d -s other
+[ "$(cons 'console.log(await c.restore())')" = 0 ] || fail "consoles closed on purpose should stay closed"
+tmux kill-session -t other
 echo "smoke OK"

@@ -2,9 +2,14 @@
 // Copyright (c) 2026 Jason Dictos - my-claude, https://github.com/JasonDictos/my-claude
 // Consoles: plain shells on this machine, not tied to a project. One tmux session holds them,
 // a window each, named console1, console2… (unique: a name is how the user tells them apart).
+// They outlive tmux: a record of them and their scrollback is kept, and brought back after it dies.
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, readdir, rename as move, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { loginShell, sh, shOk } from "./sh.ts";
-import { config } from "./store.ts";
+import { ROOT, config } from "./store.ts";
 import { SEP, VIEW_PREFIX, ensureServer, historyLimit, nativePanes } from "./tmux.ts";
 
 // Not "mc-…": that is a project's session, and the terminal UI cycles through those.
@@ -24,25 +29,28 @@ export function nameOf(raw: string): string {
   return name;
 }
 
-export interface Console { name: string; pane: string; window: string; index: number; command: string; shell: boolean }
+export interface Console { name: string; pane: string; window: string; index: number; command: string; shell: boolean; dir: string; history: number }
 
 export async function list(): Promise<Console[]> {
-  const out = await sh("tmux", ["list-panes", "-s", "-t", `=${SESSION}`, "-F", ["#{window_name}", "#{pane_id}", "#{window_id}", "#{window_index}", "#{pane_current_command}", "#{pane_dead}"].join(SEP)], { ok: true });
+  const out = await sh("tmux", ["list-panes", "-s", "-t", `=${SESSION}`, "-F", ["#{window_name}", "#{pane_id}", "#{window_id}", "#{window_index}", "#{pane_current_command}", "#{pane_dead}", "#{pane_current_path}", "#{history_size}"].join(SEP)], { ok: true });
   const shell = (process.env.SHELL || "bash").split("/").pop();
   return out.split("\n").filter(Boolean).map((l) => l.split(SEP)).filter((f) => f[5] !== "1")
-    .map(([name, pane, window, index, command]) => ({ name, pane, window, index: Number(index), command, shell: command === shell || /^-?(ba|z|fi|k|tc|c|da)?sh$/.test(command) }))
+    .map(([name, pane, window, index, command, , dir, history]) => ({ name, pane, window, index: Number(index), command, shell: command === shell || /^-?(ba|z|fi|k|tc|c|da)?sh$/.test(command), dir, history: Number(history) || 0 }))
     .sort((a, b) => a.index - b.index);
 }
 
 // The first free "consoleN".
 export const nextName = (have: string[]): string => { let n = 1; while (have.includes(`console${n}`)) n++; return `console${n}`; };
 
-// A new console in the home folder; its pane id.
-export async function open(): Promise<string> {
+// A new console in the home folder (a restored one: its own name and folder, its scrollback
+// printed before its shell starts); its pane id.
+export async function open(o: { name?: string; dir?: string; replay?: string } = {}): Promise<string> {
   const have = await list();
-  const name = nextName(have.map((c) => c.name));
-  const { shell, args } = loginShell(config().shell?.login !== false);
-  const where = ["-n", name, "-c", homedir(), "-P", "-F", "#{pane_id}"];
+  const name = o.name ?? nextName(have.map((c) => c.name));
+  const login = loginShell(config().shell?.login !== false);
+  const argv = o.replay ? ["sh", "-c", 'cat -- "$1"; shift; exec "$@"', "sh", o.replay, login.shell, ...login.args] : [login.shell, ...login.args];
+  const [shell, ...args] = argv;
+  const where = ["-n", name, "-c", o.dir ?? homedir(), "-P", "-F", "#{pane_id}"];
   let pane: string;
   if (!await shOk("tmux", ["has-session", "-t", `=${SESSION}`])) {
     await ensureServer();
@@ -56,6 +64,8 @@ export async function open(): Promise<string> {
       if (before) await sh("tmux", ["set-option", "-g", "history-limit", before], { ok: true });
     }
     if (limit) await sh("tmux", ["set-option", "-t", `=${SESSION}`, "history-limit", String(limit)], { ok: true });
+    // closing the last console must not take tmux with it: then "closed" would read as "lost"
+    await sh("tmux", ["set-option", "-g", "exit-empty", "off"], { ok: true });
   } else {
     pane = (await sh("tmux", ["new-window", "-d", "-t", `=${SESSION}:`, ...where, shell, ...args])).trim();
   }
@@ -83,6 +93,80 @@ export async function rename(pane: string, raw: string): Promise<string> {
 
 export async function close(pane: string): Promise<void> {
   await sh("tmux", ["kill-pane", "-t", pane], { ok: true });
+  await keep(true); // closed on purpose: not to come back
+}
+
+// ---- outliving tmux
+const STORE = () => join(ROOT, "consoles");
+const INDEX = () => join(STORE(), "index.json");
+export const KEEP_LINES = 10000; // scrollback kept per console
+interface Saved { server: string; consoles: { name: string; dir: string; file: string }[] }
+
+// Which tmux server this is: its pid and start time ("" when none runs).
+const serverId = async () => (await sh("tmux", ["display-message", "-p", "#{pid}:#{start_time}"], { ok: true })).trim();
+const readSaved = async (): Promise<Saved> => {
+  try { return JSON.parse(await readFile(INDEX(), "utf8")); } catch { return { server: "", consoles: [] }; }
+};
+// whole or not at all: a reboot mid-write must not leave half a record
+async function writeWhole(path: string, text: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.tmp`;
+  await writeFile(tmp, text);
+  await move(tmp, path);
+}
+
+const looks = new Map<string, string>(); // pane -> what it showed when its scrollback was last saved
+let keptAt = 0;
+
+// The consoles as they are now: name, order, folder, and the scrollback of each that changed
+// (at most every 10 s unless forced). Closed ones drop out, so closed ones never come back.
+export async function keep(force = false): Promise<void> {
+  if (!force && Date.now() - keptAt < 10_000) return;
+  keptAt = Date.now();
+  const server = await serverId();
+  if (!server) return; // tmux is gone: what was saved is what restore brings back
+  const saved = await readSaved();
+  const up = await shOk("tmux", ["has-session", "-t", `=${SESSION}`]);
+  if (!up && saved.consoles.length && saved.server !== server) return; // lost with the last tmux: restore's to bring back
+  await mkdir(STORE(), { recursive: true });
+  const now: Saved = { server, consoles: [] };
+  for (const c of up ? await list() : []) {
+    const file = `${c.pane.replace(/\W/g, "")}.txt`;
+    const screen = await sh("tmux", ["capture-pane", "-p", "-t", c.pane], { ok: true });
+    const look = `${c.history}:${c.dir}:${createHash("sha1").update(screen).digest("hex")}`;
+    if (force || looks.get(c.pane) !== look || !existsSync(join(STORE(), file))) {
+      const text = await sh("tmux", ["capture-pane", "-p", "-e", "-J", "-S", `-${KEEP_LINES}`, "-t", c.pane], { ok: true });
+      await writeWhole(join(STORE(), file), text.replace(/\n+$/, "\n"));
+      looks.set(c.pane, look);
+    }
+    now.consoles.push({ name: c.name, dir: c.dir, file });
+  }
+  await writeWhole(INDEX(), JSON.stringify(now, null, 1) + "\n");
+  const wanted = new Set(now.consoles.map((x) => x.file));
+  for (const f of await readdir(STORE())) if (f.endsWith(".txt") && !wanted.has(f)) await rm(join(STORE(), f), { force: true });
+}
+
+// After tmux died (a reboot): the consoles back as they were, each in its folder, its scrollback
+// above a new prompt. How many came back: none when they are up, or were closed.
+export async function restore(): Promise<number> {
+  if (await shOk("tmux", ["has-session", "-t", `=${SESSION}`])) return 0;
+  const saved = await readSaved();
+  if (!saved.consoles.length || (saved.server && saved.server === await serverId())) return 0;
+  // the daemon and the window may both try: one does it
+  const lock = join(STORE(), ".restoring");
+  const held = await stat(lock).then((st) => Date.now() - st.mtimeMs < 60_000, () => false);
+  if (held) return 0;
+  await rm(lock, { recursive: true, force: true });
+  try { await mkdir(lock); } catch { return 0; }
+  try {
+    for (const c of saved.consoles) {
+      const replay = join(STORE(), c.file);
+      await open({ name: c.name, dir: existsSync(c.dir) ? c.dir : homedir(), replay: existsSync(replay) ? replay : undefined });
+    }
+    await keep(true);
+    return saved.consoles.length;
+  } finally {
+    await rmdir(lock).catch(() => {});
+  }
 }
 
 // view mode (the fallback): a session of its own showing one console, gone with its client
