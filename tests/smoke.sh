@@ -330,6 +330,30 @@ mv "$clone" "$clone.cloning"
 out=$(mc up del --no-attach 2>&1) && fail "started a repo still being cloned: $out"
 echo "$out" | grep -q "origin: still being cloned" || fail "should say the repo is still being cloned: $out"
 mv "$clone.cloning" "$clone"
+# A repo moves to another project as it is, same folder and conversation; a name the target has
+# takes the old project's name; a refused move changes nothing.
+mkdir -p "$tmp/mv1"; mc new mva >/dev/null; mc new mvb >/dev/null
+mc add mva "file://$tmp/origin.git" >/dev/null; mc add mva "$tmp/mv1" >/dev/null; mc add mvb "file://$tmp/origin.git" >/dev/null
+mc lead mva origin >/dev/null
+rec() { jq -c --arg r "$2" '.peers[] | select(.repo == $r) | [.path, .session]' "$MY_CLAUDE_ROOT/projects/$1/project.json"; }
+was=$(rec mva origin)
+out=$(mc move mva mv1 mva 2>&1) && fail "moved a repo into its own project: $out"
+cp "$MY_CLAUDE_ROOT/projects/mva/project.json" "$tmp/mva.json"; cp "$MY_CLAUDE_ROOT/projects/mvb/project.json" "$tmp/mvb.json"
+out=$(mc move mva mv1 mvb --name origin 2>&1) && fail "took a name the target has: $out"
+cmp -s "$tmp/mva.json" "$MY_CLAUDE_ROOT/projects/mva/project.json" && cmp -s "$tmp/mvb.json" "$MY_CLAUDE_ROOT/projects/mvb/project.json" || fail "a refused move must change nothing"
+# a launch is known by its --name (the log's lines are not launches: the brief spans several)
+launched() { for _ in $(seq 75); do grep -q -- "--name $1 " "$FAKE_CLAUDE_LOG" && return; sleep 0.2; done; fail "no launch of $1"; }
+mc up mva --no-attach >/dev/null; mc up mvb --no-attach >/dev/null; launched mva/origin; launched mva/mv1; launched mvb/origin
+out=$(mc move mva origin mvb 2>&1) || fail "move: $out"
+echo "$out" | grep -q "^moved origin from mva to mvb as origin-mva$" || fail "move should say where it went: $out"
+[ "$(rec mvb origin-mva)" = "$was" ] || fail "the moved repo should keep its folder and session: $(rec mvb origin-mva), was $was"
+[ -z "$(rec mva origin)" ] || fail "the moved repo is still in mva"
+[ "$(jq -r .lead "$MY_CLAUDE_ROOT/projects/mva/project.json")" = null ] || fail "mva's lead moved away, so mva has none"
+launched mvb/origin-mva
+grep -- "--name mvb/origin-mva " "$FAKE_CLAUDE_LOG" | grep -q -- "$(jq -r '.[1]' <<<"$was")" || fail "the moved repo should start on its conversation: $(grep -- "--name mvb/origin-mva " "$FAKE_CLAUDE_LOG" | cut -c1-200)"
+tmux list-panes -s -t =mc-mvb -F '#{pane_title}' | grep -qx origin-mva || fail "no origin-mva pane in mvb: $(tmux list-panes -s -t =mc-mvb -F '#{pane_title}' | tr '\n' ' ')"
+tmux list-panes -s -t =mc-mva -F '#{pane_title}' | grep -qx origin && fail "origin's pane should close in mva"
+mc delete mvb >/dev/null; mc delete mva >/dev/null
 # forwarded ports travel with the repo they follow and reach the profile at launch
 mkdir -p "$tmp/srv" "$tmp/srv2"; mc new ports >/dev/null
 mc add ports "$tmp/srv" --port 20808 --port 8080:80 >/dev/null || fail "add with --port"

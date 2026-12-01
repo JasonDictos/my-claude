@@ -455,6 +455,46 @@ export async function rmPeer(name: string, repo: string, o: { force?: boolean; w
   return left ?? "clone deleted";
 }
 
+// The name a repo gets in `to`: its own, or `<repo>-<from>` when `to` has one by that name.
+export function moveName(from: string, repo: string, to: string): string {
+  return load(to).peers.some((x) => x.repo === repo) ? `${repo}-${from}` : repo;
+}
+
+// A repo to another project on this machine, as it is: the record moves, the folder and the
+// conversation stay (Claude keys a conversation by its folder's path).
+export async function movePeer(from: string, repo: string, to: string, o: { name?: string } = {}): Promise<Peer> {
+  if (from === to) die(`${repo} is already in ${to}`);
+  const src = load(from), dst = load(to);
+  const peer = peerOf(src, repo);
+  const name = o.name?.trim() || moveName(from, repo, to);
+  if (!NAME_RE.test(name)) die(`bad peer name '${name}'`);
+  if (dst.peers.some((x) => x.repo === name)) die(`peer '${name}' already in ${to}`);
+  if (dst.peers.some((x) => x.path === peer.path)) die(`${peer.path} already in ${to}`);
+  // gone from the source before the target starts a Claude on the same conversation
+  if (await tmux.sessionUp(from)) {
+    const pane = await tmux.paneOf(from, repo);
+    if (pane) {
+      await killOccupant(peer.path, whoOf(src, peer));
+      await tmux.killPane(pane);
+    }
+    await closeShellPanes(from, repo);
+  }
+  src.peers = src.peers.filter((x) => x.repo !== repo);
+  if (src.lead === repo) src.lead = null;
+  clearAttention(from, repo);
+  save(src);
+  const moved: Peer = { ...peer, repo: name, role: "peer" }; // the target has its own lead
+  dst.peers.push(moved);
+  save(dst);
+  await syncGroupNow(from);
+  await syncGroupNow(to);
+  await tellGroup(src, `${repo} moved to the project ${to}; it is no longer in this one.`);
+  await tellGroup(dst, `${name} joined the project from ${from}, at ${peer.path}, with its conversation.`);
+  await refreshStatus(src);
+  if (await tmux.sessionUp(to)) await bring(dst, moved, true);
+  return moved;
+}
+
 // What deleting a clone would lose, in words; none when everything in it is pushed.
 export async function losses(path: string): Promise<string[]> {
   const git = (args: string[]) => sh("git", ["-c", "safe.directory=*", "-C", path, ...args], { ok: true });
