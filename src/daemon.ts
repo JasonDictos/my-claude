@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
+import * as consoles from "./consoles.ts";
 import * as core from "./core.ts";
 import { gateArgv } from "./remote.ts";
 import { CONFIG_DIR, ROOT, daemonSettings as config, listProjects, load } from "./store.ts";
@@ -53,8 +54,11 @@ class Daemon {
     log(`daemon up (pid ${process.pid}) on ${sock}; auto-restart ${this.autoRestart() ? "on" : "off"}`);
     const port = Number(config().ssh?.port ?? 0);
     if (port) await this.ssh(port).catch((e) => log(`ssh: not started: ${e instanceof Error ? e.message : e}`));
+    // tmux died (a reboot): the consoles back, scrollback and all
+    await consoles.restore().then((n) => n && log(`consoles: ${n} brought back`), (e) => log(`consoles: not brought back: ${e instanceof Error ? e.message : e}`));
     for (;;) {
       await this.look().catch((e) => log(`look failed: ${e instanceof Error ? e.message : e}`));
+      await consoles.keep().catch((e) => log(`consoles: not saved: ${e instanceof Error ? e.message : e}`));
       await core.pauseFor(4000);
     }
   }
