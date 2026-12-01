@@ -15,7 +15,14 @@ export const NODE = `c:${TAB}`;
 export const nodeOf = (pane: string) => `${NODE}/${pane}`;
 export const paneOf = (node: string) => node.startsWith(`${NODE}/`) ? node.slice(NODE.length + 1) : "";
 export const NAME_MAX = 32; // the rename boxes stop there
-const NAME_RE = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${NAME_MAX - 1}}$`);
+
+// Anything a person types: tmux targets consoles by window id, never by name. Only what would
+// garble the window list (a control character, list()'s separator) is refused.
+export function nameOf(raw: string): string {
+  const name = raw.trim();
+  if (!name || name.length > NAME_MAX || /[\x00-\x1f\x7f]/.test(name) || name.includes(SEP)) throw new Error(`'${name}' is no console name: 1 to ${NAME_MAX} characters, no control characters`);
+  return name;
+}
 
 export interface Console { name: string; pane: string; window: string; index: number; command: string; shell: boolean }
 
@@ -65,8 +72,7 @@ async function dress(pane: string): Promise<void> {
 
 // A new name for a console: one no other console has.
 export async function rename(pane: string, raw: string): Promise<string> {
-  const name = raw.trim();
-  if (!NAME_RE.test(name)) throw new Error(`'${name}' is no console name: letters, digits, . _ - (up to 32)`);
+  const name = nameOf(raw);
   const all = await list();
   const me = all.find((c) => c.pane === pane);
   if (!me) throw new Error("that console is gone");
