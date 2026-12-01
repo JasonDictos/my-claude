@@ -8,7 +8,7 @@ import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as core from "./core.ts";
 import * as tmux from "./tmux.ts";
 import { hostSend } from "./host.ts";
-import { ROOT, UsageError, die, load, type Role } from "./store.ts";
+import { ROOT, UsageError, die, load, peerOf, type Role } from "./store.ts";
 import * as review from "./review.ts";
 
 const USAGE = `usage: my-claude [cui] [--remote user@host] <command> [args]   (no command: the menu)
@@ -20,6 +20,10 @@ const USAGE = `usage: my-claude [cui] [--remote user@host] <command> [args]   (n
   rm     <project> <repo> [--force]      its clone is deleted (a linked repo only unlinked); readd: same path and conversation
   readd  <project> [<repo>]              re-add a removed repo (no repo: list what was removed)
   move   <from> <repo> <to> [--name N]  the repo to another project here: same folder, same conversation
+  claims [<kind>] [--history] [--json] [--scan]   who holds what in the shared registries (pr, branch, …); --scan: from the agents' conversations
+  claim  <kind> <id> [--note N] [--as P/R]  take one (inside an agent: as that agent); refused, naming the holder, when another has it
+  release <kind> <id> [--force]           give it back (--force: whoever holds it)
+  handover <kind> <id> <project>/<repo>   give yours to that agent
   up     <project> [--no-attach] [--takeover]   --takeover: a conversation open in a Claude started elsewhere moves here
   attach <project> [<repo>]
   down   <project>
@@ -108,6 +112,17 @@ const ago = (epoch: number) => {
   return `${Math.round(s / 86400)} d ago`;
 };
 
+// A registry holder: an agent, by its project and repo (its folder when it is known).
+function holderOf(project: string, repo: string): { project: string; repo: string; path?: string } {
+  try { return { project, repo, path: peerOf(load(project), repo).path }; } catch { return { project, repo }; }
+}
+// Who runs this: the agent whose pane it is, or the one named with --as.
+function agent(as?: string): { project: string; repo: string; path?: string } {
+  const [project, repo] = as ? as.split("/") : [process.env.MY_CLAUDE_PROJECT, process.env.MY_CLAUDE_PEER];
+  if (!project || !repo) die("not inside an agent: say whose with --as <project>/<repo>");
+  return holderOf(project, repo);
+}
+
 function table(rows: string[][]): string {
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)));
   return rows.map((r) => r.map((c, i) => (c ?? "").padEnd(w[i])).join("  ").trimEnd()).join("\n");
@@ -167,6 +182,48 @@ async function main(argv: string[]): Promise<number> {
       if (!words.length) usage();
       return core.addRepos(project, words.join(" "), { ...o, log: console.log })
         .then(async (peers) => { for (const peer of peers) console.log(`added ${peer.repo} (${peer.role}) to ${project} at ${peer.path}`); await core.syncGroupNow(project); return 0; });
+    }
+    case "_registry": { // the hooks around an agent's Bash calls: their JSON on stdin, the rules in argv
+      const [phase, project, repo, rules] = rest;
+      if (phase !== "pre" && phase !== "post" || !rules) usage();
+      const reg = await import("./registries.ts");
+      let h: any = {};
+      try { h = JSON.parse(await Bun.stdin.text()); } catch { return 0; }
+      const out = [h?.tool_response?.stdout, h?.tool_response?.stderr].filter(Boolean).join("\n");
+      const r = reg.onCommand(phase, JSON.parse(Buffer.from(rules, "base64").toString()), holderOf(project, repo), String(h?.tool_input?.command ?? ""), out);
+      if (r.refused) { console.error(r.refused); return 2; } // 2: Claude Code refuses the command, telling the agent why
+      return 0;
+    }
+    case "claim": case "release": case "handover": {
+      const reg = await import("./registries.ts");
+      const { opts, pos } = parse(rest, ["--note", "--title", "--as"], ["--force"]);
+      if (pos.length !== (cmd === "handover" ? 3 : 2)) usage();
+      const r = reg.registry(pos[0]);
+      const me = opts.force && cmd === "release" ? null : agent(opts.as as string | undefined);
+      if (cmd === "claim") {
+        const got = reg.acquire(r, pos[1], me!, { note: opts.note as string | undefined, title: opts.title as string | undefined });
+        if (!got.ok) { console.error(got.why); return 3; }
+        console.log(`${pos[0]} ${pos[1]} is yours`);
+      } else if (cmd === "release") {
+        console.log(reg.give(r, pos[1], me) ? `${pos[0]} ${pos[1]} released` : `nobody held ${pos[0]} ${pos[1]}`);
+      } else {
+        const [project, repo] = pos[2].split("/");
+        if (!project || !repo) usage();
+        reg.handover(r, pos[1], me!, holderOf(project, repo));
+        console.log(`${pos[0]} ${pos[1]} is ${pos[2]}'s now`);
+      }
+      return 0;
+    }
+    case "claims": {
+      const claims = await import("./claims.ts");
+      const { opts, pos } = parse(rest, [], ["--scan", "--json", "--history"]);
+      if (opts.scan) console.error(`${(await import("./registries.ts")).scanAll()} found in the agents' conversations`);
+      const rows: any[] = opts.history ? claims.history().reverse() : claims.claims();
+      const all = rows.filter((c) => !pos[0] || c.kind === pos[0]);
+      if (opts.json) console.log(JSON.stringify(all));
+      else if (!all.length) console.log(opts.history ? "nothing yet" : "nothing held");
+      else console.log(table(all.map((c) => [new Date(c.when).toISOString().slice(0, 16).replace("T", " "), ...(opts.history ? [c.op] : []), c.kind, c.id, c.title ?? c.note ?? "", claims.who(c)])));
+      return 0;
     }
     case "move": {
       const { opts, pos } = parse(rest, ["--name"]);

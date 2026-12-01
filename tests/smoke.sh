@@ -380,6 +380,31 @@ out=$(mc add ports "$tmp/srv2" --port http 2>&1) && fail "a bad port was taken: 
 echo "$out" | grep -q "http" || fail "should name the bad port: $out"
 [ "$(bun -e 'const c = await import(process.argv[1]); console.log(c.launchCtx("ports", "srv").ports.join(" "))' "$MY_CLAUDE_ROOT/src/core.ts")" = "20808 8080:80" ] || fail "the profile should get the ports"
 mc delete ports >/dev/null
+# Registries: what an agent's command takes is claimed before it runs and refused (exit 2, naming
+# the holder) when another agent holds it; given back after; a PR made is recorded as the agent's.
+jq '. + {registries: [{kind: "box", take: ["make reserve-box target=(\\w+)"], give: ["make free-box target=(\\w+)"]}]}' "$MY_CLAUDE_ROOT/config.json" > "$tmp/c.json" && mv "$tmp/c.json" "$MY_CLAUDE_ROOT/config.json"
+mkdir -p "$tmp/mk1" "$tmp/mk2"; mc new mk >/dev/null; mc add mk "$tmp/mk1" >/dev/null; mc new mk2 >/dev/null; mc add mk2 "$tmp/mk2" >/dev/null
+hk() { bun -e 'const c = await import(process.argv[1]); const a = c.launchCtx(process.argv[2], process.argv[3]).args; console.log(a[a.indexOf("--settings") + 1]);' "$MY_CLAUDE_ROOT/src/core.ts" "$1" "$2" | jq -r --arg p "$3" '.hooks[$p][]? | select(.matcher == "Bash") | .hooks[].command'; }
+pre1=$(hk mk mk1 PreToolUse); pre2=$(hk mk2 mk2 PreToolUse); post1=$(hk mk mk1 PostToolUse)
+[ -n "$pre1" ] && [ -n "$post1" ] || fail "no registry hooks around the agent's Bash calls"
+call() { jq -cn --arg c "$1" --arg o "${2:-}" '{session_id: "s9", tool_name: "Bash", tool_input: {command: $c}, tool_response: {stdout: $o, stderr: ""}}'; }
+call "make reserve-box target=b7" | sh -c "$pre1" || fail "the first agent should get b7"
+rc=0; out=$(call "make reserve-box target=b7" | sh -c "$pre2" 2>&1) || rc=$?
+[ "$rc" = 2 ] || fail "a second agent's command for b7 should be refused with 2, not $rc: $out"
+echo "$out" | grep -q "mk/mk1" || fail "the refusal should name the holder: $out"
+call "make free-box target=b7" | sh -c "$post1"
+[ "$(mc claims box)" = "nothing held" ] || fail "b7 should be free: $(mc claims box)"
+call "ls" | sh -c "$pre2" || fail "a command taking nothing should pass"
+call 'gh pr create --title "Ship it" --fill' "https://github.com/acme/web/pull/42" | sh -c "$post1"
+mc claims pr | grep -q "pull/42.*Ship it.*mk/mk1" || fail "the PR made should be the agent's: $(mc claims pr)"
+# by hand, as an agent would: claim, be refused, hand over
+MY_CLAUDE_PROJECT=mk MY_CLAUDE_PEER=mk1 mc claim branch acme/web:topic >/dev/null || fail "claim a branch"
+rc=0; out=$(mc claim branch acme/web:topic --as mk2/mk2 2>&1) || rc=$?
+[ "$rc" = 3 ] && echo "$out" | grep -q "mk/mk1" || fail "a branch held should be refused, naming its holder ($rc): $out"
+MY_CLAUDE_PROJECT=mk MY_CLAUDE_PEER=mk1 mc handover branch acme/web:topic mk2/mk2 >/dev/null || fail "handover"
+[ "$(mc claims branch --json | jq -r '.[0].project')" = mk2 ] || fail "the branch should be mk2's now"
+[ "$(mc claims --history | grep -c 'acme/web:topic')" = 2 ] || fail "the history should hold the claim and the handover: $(mc claims --history)"
+mc delete mk >/dev/null; mc delete mk2 >/dev/null
 # Consoles come back after tmux dies (a reboot): names, order, folders, and each one's scrollback
 # above a new prompt. Closed while tmux lives, they stay closed.
 cons() { bun -e "const c = await import('$MY_CLAUDE_ROOT/src/consoles.ts'); $1"; }

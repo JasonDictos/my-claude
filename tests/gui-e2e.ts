@@ -1017,6 +1017,23 @@ await host!.exited;
     cli("delete", "mvx", "--force"); cli("delete", "mvy", "--force");
     await u.shows("both gone", (x) => !has(x, "p:mvx") && !has(x, "p:mvy"));
   }
+  // Ctrl+Shift+G: what the agents hold in the registries, newest first; the one picked opens its
+  // registry's page in the browser
+  {
+    const cfgPath = join(process.env.HOME!, ".config", "my-claude", "settings.json");
+    const cfg0 = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
+    writeFileSync(cfgPath, JSON.stringify({ ...cfg0, registries: [{ kind: "box", open: "http://{id}.lab:8080/cameras.html" }] }));
+    const at = join(root, "projects", ".claims");
+    mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, "pr--42.json"), JSON.stringify({ kind: "pr", id: "https://github.com/acme/web/pull/42", project: "demo", repo: "r1", title: "Ship it", when: Date.now() - 60000 }));
+    writeFileSync(join(at, "box--b7.json"), JSON.stringify({ kind: "box", id: "b7", project: "demo", repo: "r2", when: Date.now() }));
+    await key("Shift"); // the window active again after the dialogs before
+    await key("Ctrl+Shift+G");
+    await u.shows("the registries' list", (x) => x.asks.length > 0);
+    await u.answer({ pick: ["box\tb7"] });
+    await u.shows("the box's page opened", (x) => x.opened === "http://b7.lab:8080/cameras.html");
+    writeFileSync(cfgPath, JSON.stringify(cfg0));
+  }
   // Last: offscreen, a window shown again does not come back active.
   // The show/hide key takes an open dialog away with the window and brings both back; while
   // hidden, a working agent's frames still step (on Wayland it never learns it is back on screen).

@@ -1189,9 +1189,9 @@ void Host::handle(const QJsonObject& m, QLocalSocket* from) {
     return;
   }
   if (op == "browse") {
-    // a folder in the desktop's file manager; another machine's over sftp (KIO, gvfs)
-    QUrl url = QUrl::fromLocalFile(m.value("path").toString());
-    if (const QString tag = clientTag_.value(from); !tag.isEmpty() && machines_.contains(tag)) {
+    // a web page (url) in the browser; a folder in the desktop's file manager, another machine's over sftp (KIO, gvfs)
+    QUrl url = m.contains("url") ? QUrl(m.value("url").toString()) : QUrl::fromLocalFile(m.value("path").toString());
+    if (const QString tag = clientTag_.value(from); !m.contains("url") && !tag.isEmpty() && machines_.contains(tag)) {
       const QStringList& a = machines_[tag].driverArgv;
       QString dest, port;
       for (int i = 1; i < a.size(); ++i) {

@@ -12,8 +12,10 @@ the other, keeps its folder where it is and resumes the same conversation there.
 dropped on another merges into it. Deleting a project removes every path in its folder
 except the ones another project's repos live in.
 
-Next on this line: consoles that survive a reboot, scrollback and all; projects and
-consoles that come back by themselves after one, without a click.
+Registries ([design](2026-12-01-registries.md)) are the same idea for things outside: PRs,
+branches, a lab's test machines. One holder at a time across every session here, claimed
+atomically, refused with the holder named, handed over on request; a profile defines its own
+with hooks on the agents' commands and scripts that do the taking.
 
 ## The agents get the window
 

@@ -788,7 +788,7 @@ class Driver {
       { title: "&my-claude", items: [
         item("app.new", "New project…", [], "n"),
         ...this.profileActions().map((a) => item(`profile.${a.key}`, `${a.label}…`, [], a.key)),
-        item("app.undelete", "Undelete a project…", [], "u"), sep,
+        item("app.undelete", "Undelete a project…", [], "u"), item("app.registries", "Registries…", ["Ctrl+Shift+G"], "g"), sep,
         { label: "Connect", items: [
           ...Object.entries((config().gui?.hosts ?? {}) as Record<string, { dest?: string; port?: number }>).sort(([a], [b]) => a.localeCompare(b))
             .map(([n, h]) => ({ id: `app.connect:${n}`, label: `${n}    ${h.dest}${h.port ? `:${h.port}` : ""}` })),
@@ -1186,6 +1186,7 @@ class Driver {
     }
     switch (a) {
       case "app.new": return this.newProject();
+      case "app.registries": return this.registryList();
       case "app.machines": return this.machines();
       case "app.disconnect": {
         const names = Object.keys(config().gui?.hosts ?? {});
@@ -1706,6 +1707,24 @@ class Driver {
   private async peerTakeover(name: string, repo: string): Promise<void> {
     if (!(await this.confirm(`Take over ${repo}?`, "A Claude session my-claude did not start is running in that checkout. It is stopped, and the peer launched in its place.", "Take over"))) return;
     await this.work(name, `taking over ${repo}…`, () => core.takeover(name, repo));
+  }
+
+  // Ctrl+Shift+G: what the agents hold in the registries (PRs made, branches, test machines…),
+  // newest first; the one picked (or highlighted) opens in the browser.
+  private async registryList(): Promise<void> {
+    const reg = await import("./registries.ts");
+    const claims = await import("./claims.ts");
+    const all = claims.claims();
+    if (!all.length) { this.notify("nothing in the registries yet (my-claude claims --scan reads the agents' older conversations)"); return; }
+    const v = await this.ask({ title: "Registries", ok: "Open", schema: { type: "object", properties: {
+      pick: { type: "array", format: "picker", title: "Held now, newest first", columns: ["Kind", "What", "Title", "Held by", "Since"],
+        enum: all.map((c) => `${c.kind}\t${c.id}`), enumRows: all.map((c) => [c.kind, c.id, c.title ?? c.note ?? "", claims.who(c), new Date(c.when).toLocaleString()]),
+        description: "Type to find; Enter opens the one highlighted (tick several to open them all)." } } } });
+    for (const key of ([] as unknown[]).concat(v?.pick ?? []).map(String)) {
+      const [kind, id] = key.split("\t");
+      const url = reg.openUrl(kind, id);
+      if (url) this.send({ op: "browse", url });
+    }
   }
 
   // A repo, or a whole project (a merge), dropped on another project in the list.
