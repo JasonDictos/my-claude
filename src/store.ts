@@ -21,11 +21,7 @@ export interface Peer {
   ports?: string[]; // forwarded from this machine into its container (docker -p forms)
   kickoff?: string; // first prompt, sent once when the conversation is new (a work order)
   label?: string; // what the window calls it, when the user renamed it
-  made?: Made[]; // the PRs and repos its sessions created on GitHub
 }
-
-// Something an agent created on GitHub, kept with the repo whose session made it.
-export interface Made { kind: "pr" | "repo"; url: string; title?: string; session: string; when: number }
 
 export interface Project {
   name: string;

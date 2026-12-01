@@ -20,6 +20,7 @@ export { trashed } from "./store.ts";
 import * as tmux from "./tmux.ts";
 import { PALETTE, projectColor, isColor, colorHelp } from "./colors.ts";
 import { attention, attentionMark, attentionSettings, clearAttention, projectAttention, type Attention } from "./attention.ts";
+import { hookLine, registries } from "./registries.ts";
 import { mcpConfig } from "./mcp.ts";
 
 export interface PeerStatus extends Peer {
@@ -1047,6 +1048,15 @@ export function claudeLine(name: string, peer: Peer, args: string[]): string {
   return [`MY_CLAUDE_PROJECT=${shq(name)}`, `MY_CLAUDE_PEER=${shq(peer.repo)}`, "claude", ...args.map(shq)].join(" ");
 }
 
+// Told to every agent: the registries, and how to take, give back and hand over what is in them.
+function registryBrief(profile: string): string {
+  const regs = registries(profile);
+  return `Shared registries, one holder at a time across every my-claude session on this machine: ${regs.map((r) => r.kind).join(", ")}. ` +
+    `"${CLI}" claims [kind] lists who holds what; "${CLI}" claim <kind> <id> [--note why] takes one, and when another session holds it says which (ask that session over claude-peers to hand it over); ` +
+    `"${CLI}" release <kind> <id> gives yours back; "${CLI}" handover <kind> <id> <project>/<repo> gives yours to that session. ` +
+    regs.filter((r) => r.brief).map((r) => `${r.kind}: ${r.brief}`).join(" ");
+}
+
 // What a peer knows from its first token. Claude Code keeps a conversation's system prompt,
 // so this is the starting picture; roster changes travel as briefs.
 export function projectBrief(p: Project, peer: Peer): string {
@@ -1062,6 +1072,7 @@ export function projectBrief(p: Project, peer: Peer): string {
     p.ticket ? `Ticket: ${p.ticket}. The project exists for it; reference it in branches, commits and PRs the way the repo's conventions want.` : "",
     p.by ? `This project was started by the Claude session ${p.by} on the user's behalf; it is a claude-peers peer, report results back to it as well as to the user.` : "",
     `Everyone is in the claude-peers group "${GROUP(p.name)}": message the group to reach all of them, or one peer by its path (paths are unambiguous; a repo name can carry a suffix like -2 when the same repo is open in another project). When your work touches another repo, or you need something from it, talk to that session instead of guessing or editing it yourself; tell the group when you change an interface others build against. "Work with your peers" means exactly this. The roster above is from your launch; the my-claude MCP tool project_status gives the current one.`,
+    registryBrief(p.profile),
     "When you hand the user a plan or spec you wrote, run `\"$MY_CLAUDE_ROOT/bin/my-claude\" review <path>` (the review-plan skill does the same): it opens over your pane, the user highlights a passage and asks, and the question reaches you as a \"[review] <path>:<lines>\" block quoting it. Answer about exactly those lines; edit the plan only when the user agrees.",
     `Need more hands or a separate line of work (a new idea, a change in other repos, anything that should outlive this conversation)? Do not spawn subagents for it: call the my-claude MCP tool start_project with the repos and a written work order. That gives it durable sessions the user sees and can talk to in the side panel. add_repos brings another repo into a project as a peer of its own (into this one too, when the user asks, e.g. add_repos with project "${p.name}" and repos ["concourse-pipelines"]). Repos are given as a path, a bare name (cloned from the default org), org/repo, or a git or PR URL; anything not on disk is cloned fresh. list_projects and project_status show what exists.`,
     `The user can join the group as the claude-peers peer "${CHAT_NAME()}" (a chat pane, prefix+c). A message from that name is from the user, in person: treat it as you would a prompt. Answer in the group so the user and every peer see it, and keep it to the point; the user reads it in a small pane.`,
@@ -1077,7 +1088,8 @@ function claudeArgs(name: string, peer: Peer): string[] {
   if (peer.model) args.push("--model", peer.model);
   args.push("--name", `${name}/${peer.repo}`);
   args.push("--append-system-prompt", projectBrief(load(name), peer));
-  args.push("--settings", attentionSettings(name, peer.repo, `${shq(CLI)} _made ${shq(name)} ${shq(peer.repo)}`));
+  const regs = registries(load(name).profile);
+  args.push("--settings", attentionSettings(name, peer.repo, { pre: hookLine("pre", regs, CLI, name, peer.repo), post: hookLine("post", regs, CLI, name, peer.repo) }));
   args.push("--mcp-config", mcpConfig(ROOT, CONFIG_DIR));
   // after "--": --mcp-config takes every argument up to the next option, a prompt included
   if (peer.kickoff && args[0] === "--session-id") args.push("--", peer.kickoff);

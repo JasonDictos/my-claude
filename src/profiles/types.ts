@@ -74,4 +74,30 @@ export interface Profile {
   // A JSON Schema (scalar properties) for the profile's section of settings.json, shown as a
   // form in the window's Settings.
   schema?: Record<string, unknown>;
+  // The registries this world adds (a lab's test machines, say), beside my-claude's own.
+  registries?: RegistryDef[];
+}
+
+// A kind of external thing the agents take turns holding (a test machine, a PR, a branch): one
+// holder at a time, shared by every session on this machine. my-claude knows nothing of what is
+// behind it: scripts acquire and release it, patterns tie it to the agents' own commands.
+export interface RegistryDef {
+  kind: string; // "pr", "machine"…; a claim is kind + id
+  title?: string; // its heading in the window's list
+  brief?: string; // told to every agent: what it is and how to take one
+  // Regexes on an agent's Bash command. take: acquired before it runs, the command refused when
+  // another holds it; give: released after it ran. The id is the last capture group; with two or
+  // more, the first is kept as its title.
+  take?: string[];
+  give?: string[];
+  // Recorded as the agent's after a command matching `command` ran: the id is what `output`
+  // matches in what it printed; `title`'s first group in the command, its title.
+  made?: { command: string; output: string; title?: string }[];
+  open?: string; // what the window opens for one: a URL with {id}, or {name}s of `id`'s groups
+  id?: string; // a regex with named groups, splitting an id for `open`
+  // Scripts that do the real taking, run with MC_ID, MC_HOLDER, MC_NOTE (handover: MC_TO) in the
+  // environment: exit 0 done; otherwise refused, and what it printed says why.
+  acquire?: string;
+  release?: string;
+  handover?: string;
 }

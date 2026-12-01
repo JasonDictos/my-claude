@@ -20,8 +20,8 @@ const same = (a: Holder, b: Holder) => a.project === b.project && a.repo === b.r
 const read = (f: string): Claim | null => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
 const note = (op: Event["op"], c: Claim) => appendFileSync(LOG(), JSON.stringify({ op, ...c }) + "\n");
 
-// Taken, or refused with who holds it. The holder claiming again is fine.
-export function claim(c: Omit<Claim, "when"> & { when?: number }): { ok: boolean; held: Claim } {
+// Taken (fresh: just now), or refused with who holds it. The holder claiming again is fine.
+export function claim(c: Omit<Claim, "when"> & { when?: number }): { ok: boolean; held: Claim; fresh: boolean } {
   mkdirSync(DIR(), { recursive: true });
   const mine: Claim = { ...c, when: c.when ?? Date.now() };
   const f = fileOf(c.kind, c.id);
@@ -31,10 +31,10 @@ export function claim(c: Omit<Claim, "when"> & { when?: number }): { ok: boolean
     if (e?.code !== "EEXIST") throw e;
     const held = read(f);
     if (!held) return claim(c); // released between the two looks
-    return { ok: same(held, c), held };
+    return { ok: same(held, c), held, fresh: false };
   }
   note("claim", mine);
-  return { ok: true, held: mine };
+  return { ok: true, held: mine, fresh: true };
 }
 
 // Freed by its holder (null: by the user, whoever holds it). The claim it was, or null if none.
