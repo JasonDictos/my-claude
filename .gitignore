@@ -9,3 +9,4 @@ host/build/
 # per-directory Claude Code state
 .claude/session.lock
 .claude/settings.local.json
+/consoles/
