@@ -14,7 +14,7 @@ import { config, die, listProjects, save, transcriptPath } from "./store.ts";
 
 const TITLE = `(?:^|\\s)(?:--title|-t)(?:\\s+|=)(?:"((?:[^"\\\\]|\\\\.)*)"|'([^']*)'|(\\S+))`;
 export const BUILTIN: RegistryDef[] = [
-  { kind: "pr", title: "Pull requests", open: "{id}", brief: "A PR you open with gh pr create is recorded as yours in the pr registry.",
+  { kind: "pr", title: "Pull requests", keys: ["Meta+P"], open: "{id}", brief: "A PR you open with gh pr create is recorded as yours in the pr registry.",
     made: [{ command: "\\bgh\\s+pr\\s+create\\b", output: "https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+", title: TITLE }] },
   { kind: "repo", title: "Repositories", open: "{id}",
     made: [{ command: "\\bgh\\s+repo\\s+create\\b", output: "https://github\\.com/[\\w.-]+/[\\w.-]+(?![\\w./-])" }] },

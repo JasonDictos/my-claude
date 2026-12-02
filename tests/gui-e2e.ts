@@ -1022,7 +1022,7 @@ await host!.exited;
   {
     const cfgPath = join(process.env.HOME!, ".config", "my-claude", "settings.json");
     const cfg0 = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
-    writeFileSync(cfgPath, JSON.stringify({ ...cfg0, registries: [{ kind: "box", open: "http://{id}.lab:8080/cameras.html" }] }));
+    writeFileSync(cfgPath, JSON.stringify({ ...cfg0, registries: [{ kind: "box", open: "http://{id}.lab:8080/cameras.html", keys: ["Meta+B"] }] }));
     const at = join(root, "projects", ".claims");
     mkdirSync(at, { recursive: true });
     writeFileSync(join(at, "pr--42.json"), JSON.stringify({ kind: "pr", id: "https://github.com/acme/web/pull/42", project: "demo", repo: "r1", title: "Ship it", when: Date.now() - 60000 }));
@@ -1032,6 +1032,19 @@ await host!.exited;
     await u.shows("the registries' list", (x) => x.asks.length > 0);
     await u.answer({ pick: ["box\tb7"] });
     await u.shows("the box's page opened", (x) => x.opened === "http://b7.lab:8080/cameras.html");
+    // A registry's own key lists that kind alone: Enter on the first row opens the PR, where the
+    // whole list would have the newer box first.
+    await key("Meta+P");
+    let rl = await u.shows("the PRs' list", (x) => x.asks.length > 0);
+    u.send({ op: "type", dialog: rl.asks[0], text: "", enter: true });
+    await u.shows("the PR opened", (x) => x.opened === "https://github.com/acme/web/pull/42");
+    await u.shows("the PRs' list closed", (x) => !x.asks.includes(rl.asks[0]));
+    await u.shows("settings.json's registry in the menu", (x) => x.actions.includes("app.registry:box"));
+    await key("Shift"); // the window active again after the dialog
+    await key("Meta+B"); // its key, given there
+    rl = await u.shows("the boxes' list", (x) => x.asks.length > 0);
+    u.send({ op: "type", dialog: rl.asks[0], text: "", enter: true });
+    await u.shows("the box's page opened again", (x) => x.opened === "http://b7.lab:8080/cameras.html");
     writeFileSync(cfgPath, JSON.stringify(cfg0));
   }
   // Last: offscreen, a window shown again does not come back active.
