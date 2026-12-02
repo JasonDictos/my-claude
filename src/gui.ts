@@ -11,6 +11,8 @@ import * as tmux from "./tmux.ts";
 import * as consoles from "./consoles.ts";
 import { daemonCall } from "./daemon.ts";
 import * as review from "./review.ts";
+import * as reg from "./registries.ts";
+import * as claims from "./claims.ts";
 import { attention, attentionMark, clearAttention, type Attention } from "./attention.ts";
 import { COLOR_CHOICES, PALETTE } from "./colors.ts";
 import { defaultSocket, hostAlive, hostLink, hostSend, type HostLink } from "./host.ts";
@@ -788,7 +790,8 @@ class Driver {
       { title: "&my-claude", items: [
         item("app.new", "New project…", [], "n"),
         ...this.profileActions().map((a) => item(`profile.${a.key}`, `${a.label}…`, [], a.key)),
-        item("app.undelete", "Undelete a project…", [], "u"), item("app.registries", "Registries…", ["Ctrl+Shift+G"], "g"), sep,
+        item("app.undelete", "Undelete a project…", [], "u"), item("app.registries", "Registries…", ["Ctrl+Shift+G"], "g"),
+        ...reg.registries().map((r) => item(`app.registry:${r.kind}`, `${r.title ?? r.kind}…`, r.keys ?? [])), sep,
         { label: "Connect", items: [
           ...Object.entries((config().gui?.hosts ?? {}) as Record<string, { dest?: string; port?: number }>).sort(([a], [b]) => a.localeCompare(b))
             .map(([n, h]) => ({ id: `app.connect:${n}`, label: `${n}    ${h.dest}${h.port ? `:${h.port}` : ""}` })),
@@ -1178,6 +1181,7 @@ class Driver {
     const project = () => { if (!this.snap(name)) throw new Error("pick a project first (its tab, or its entry in the list)"); return name; };
     const peer = () => { project(); if (!t.repo || !this.snap(name)!.project.peers.some((x) => x.repo === t.repo)) throw new Error("pick a peer first (its pane, or its entry in the list)"); return t.repo; };
     if (a.startsWith("profile.")) return this.profileAction(a.slice(8));
+    if (a.startsWith("app.registry:")) return this.registryList(a.slice(13));
     if (a.startsWith("app.connect:")) {
       const n = a.slice(12);
       const h = (config().gui?.hosts ?? {})[n] as { dest?: string; port?: number; key?: string; jump?: string } | undefined;
@@ -1710,13 +1714,13 @@ class Driver {
   }
 
   // Ctrl+Shift+G: what the agents hold in the registries (PRs made, branches, test machines…),
-  // newest first; the one picked (or highlighted) opens in the browser.
-  private async registryList(): Promise<void> {
-    const reg = await import("./registries.ts");
-    const claims = await import("./claims.ts");
-    const all = claims.claims();
-    if (!all.length) { this.notify("nothing in the registries yet (my-claude claims --scan reads the agents' older conversations)"); return; }
-    const v = await this.ask({ title: "Registries", ok: "Open", schema: { type: "object", properties: {
+  // newest first; the one picked (or highlighted) opens in the browser. `kind`: that registry alone
+  // (its own keys, Meta+P for the PRs).
+  private async registryList(kind?: string): Promise<void> {
+    const all = claims.claims(kind);
+    const title = kind ? reg.registries().find((r) => r.kind === kind)?.title ?? kind : "Registries";
+    if (!all.length) { this.notify(kind ? `nothing held in ${title}` : "nothing in the registries yet (my-claude claims --scan reads the agents' older conversations)"); return; }
+    const v = await this.ask({ title, ok: "Open", schema: { type: "object", properties: {
       pick: { type: "array", format: "picker", title: "Held now, newest first", columns: ["Kind", "What", "Title", "Held by", "Since"],
         enum: all.map((c) => `${c.kind}\t${c.id}`), enumRows: all.map((c) => [c.kind, c.id, c.title ?? c.note ?? "", claims.who(c), new Date(c.when).toLocaleString()]),
         description: "Type to find; Enter opens the one highlighted (tick several to open them all)." } } } });

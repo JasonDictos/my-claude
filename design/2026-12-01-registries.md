@@ -28,6 +28,13 @@ settings.json (`registries: [...]`) or by a profile (`registries` on the profile
 An agent that wants what another holds is told who and where, asks it over claude-peers, and
 the holder hands it over (`my-claude handover <kind> <id> <project>/<repo>`).
 
+## A key per registry
+
+2026-12-02. Jason wanted the PRs on Meta+P and the archiver nodes on Meta+A. A registry's
+definition carries `keys`, the window's shortcuts to its list alone: the built-in `pr` ships with
+Meta+P, the brivo profile gives `node` Meta+A. Every registry is an item in the my-claude menu, so
+the Settings shortcut table lists them and gui.keys rebinds them like any other action.
+
 ## Left out for now
 
 MCP tools for the same operations (agents use the CLI); a registry's own `list` script (the

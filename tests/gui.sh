@@ -10,7 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 bin=${MC_TERM:-$here/../host/build/mc-term}
 [ -x "$bin" ] || { echo "no $bin: build the window first (my-claude gui --build)" >&2; exit 1; }
 tmp=$(mktemp -d)
-trap 'kill $(cat "$tmp"/host.pid* 2>/dev/null) 2>/dev/null || true; tmux kill-server 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# a bun still exiting can write into $tmp/home after the first rm: try again, never failing a passed run
+trap 'kill $(cat "$tmp"/host.pid* 2>/dev/null) 2>/dev/null || true; tmux kill-server 2>/dev/null || true; for _ in 1 2 3 4 5; do rm -rf "$tmp" 2>/dev/null && break; sleep 0.5; done' EXIT
 export TMUX_TMPDIR=$tmp; unset TMUX TMUX_PANE
 export MY_CLAUDE_ROOT=$tmp/root MY_CLAUDE_CLAUDE=$here/fake-claude FAKE_CLAUDE_LOG=$tmp/claude.log HOME=$tmp/home
 export MY_CLAUDE_NO_SHELL_ENV=1 MC_TERM_NO_STATE=1 MC_TERM_TEST=1 QT_QPA_PLATFORM=offscreen

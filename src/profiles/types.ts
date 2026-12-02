@@ -84,6 +84,7 @@ export interface Profile {
 export interface RegistryDef {
   kind: string; // "pr", "machine"…; a claim is kind + id
   title?: string; // its heading in the window's list
+  keys?: string[]; // the window's shortcuts to its list alone ("Meta+P"); settings.json gui.keys overrides
   brief?: string; // told to every agent: what it is and how to take one
   // Regexes on an agent's Bash command. take: acquired before it runs, the command refused when
   // another holds it; give: released after it ran. The id is the last capture group; with two or
