@@ -1984,8 +1984,11 @@ void Host::syncSize(const QString& id, bool resized) {
 QStringList Host::screenRows(const Term& t, int first, int last) const {
   QTermWidget* w = t.widget;
   const int cols = w->screenColumnsCount();
+  // the library reads any row it is given: one past its lines (a stale scrollbar's) is a crash
+  const int end = w->historyLinesCount() + w->screenLinesCount();
   QStringList out;
   for (int r = first; r <= last; ++r) {
+    if (r < 0 || r >= end) { out << QString(); continue; }
     w->setSelectionStart(r, 0);
     w->setSelectionEnd(r, cols - 1);
     QString s = w->selectedText(true);

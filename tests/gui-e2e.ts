@@ -96,6 +96,18 @@ if (native) {
     if (size !== `${t.cols}x${t.rows}`) fail("a pane should have its terminal's size", { pane, tmux: size, terminal: `${t.cols}x${t.rows}` });
   }
   if (tmux("display-message", "-p", "-t", l.terminals[0].id.split("/")[1], "#{history_limit}") !== "50000") fail("panes should carry the bounded tmux history");
+  // rows past a pane's scrollback and screen (a stale scrollbar under the mouse asks for those)
+  // read as nothing: the terminal library would read past its lines and take the window down
+  {
+    const id = l.terminals[0].id;
+    u.send({ op: "screen", id, from: 0, to: 0 });
+    const s = await u.until("screen", (m) => m.id === id);
+    u.send({ op: "screen", id, from: s.history + s.rows, to: s.history + s.rows + 200 });
+    const past = await u.until("screen", (m) => m.id === id);
+    if (past.text.trim() !== "") fail("rows past the end should read as nothing", past.text);
+    u.send({ op: "screen", id, from: -50, to: -1 });
+    if ((await u.until("screen", (m) => m.id === id)).text.trim() !== "") fail("rows before the scrollback should read as nothing");
+  }
 } else {
   for (let i = 0; i < 40 && views().length < 2; i++) await Bun.sleep(100);
   if (views().length !== 2 || !views().every((v) => v.endsWith(" 1"))) fail("one attached view per pane", views());
