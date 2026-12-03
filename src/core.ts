@@ -364,7 +364,8 @@ export function splitRepoSpecs(line: string): string[] {
     if (w === "--branch" || w === "-b" || w === "--name" || w === "--port") {
       if (!groups.length) die(`${w} before any repo`);
       groups[groups.length - 1].push(w, words[++i] ?? die(`${w} needs a value`));
-    } else groups.push([w]);
+    } else if (w.startsWith("-")) die(`unknown option '${w}' (a repo takes --branch, --name or --port)`); // else cloned as a repo, after the others
+    else groups.push([w]);
   }
   return groups.map((g) => g.join(" "));
 }
@@ -793,6 +794,7 @@ export async function startProject(o: { name: string; repos: string[]; workOrder
   if (!name) die(`bad project name '${o.name}'`);
   if (!o.repos?.length) die("at least one repo");
   if (!o.workOrder?.trim()) die("a work order is required: the lead sees nothing else");
+  o.repos.forEach((r) => splitRepoSpecs(r)); // a line it cannot read leaves no half-made project
   const p = newProject(name, { goal: o.workOrder, shared: o.shared, color: o.color, ticket: o.ticket });
   if (o.by) { p.by = o.by; save(p); }
   const notes: string[] = [];
