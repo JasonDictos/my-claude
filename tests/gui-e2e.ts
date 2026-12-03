@@ -343,6 +343,25 @@ l = await u.shows("the list's entry shows it again, still one", (x) => dock(x).v
 // (none left for what follows, which counts what the window holds in tmux)
 u.send({ op: "send", id: conOf(l, "console1").id, text: "exit\r" });
 await u.shows("no consoles", (x) => !dock(x) || dock(x).count === 0);
+// "Shell in its environment" clicked with Shift held: the peer's shell as a console, over
+// whatever is in front, not a pane of the project
+{
+  u.send({ op: "sidebar" }); u.send({ op: "sidebar", select: "r:demo/r1" });
+  await u.shows("r1 highlighted: its shell button on", (x) => x.toolbar?.find((t: any) => t.id === "pane.shell")?.enabled === true);
+  u.send({ op: "toolclick", action: "pane.shell", shift: true });
+  await u.until("toolclicked");
+  l = await u.shows("Shift+click: r1's shell as a console, with the keyboard", (x) => ctabs(x) === "r1" && dock(x).visible && conOf(x, "r1")?.active === true);
+  if (titles(l, "demo").includes("shell:")) fail("a shell opened with Shift is no pane of the project", titles(l, "demo"));
+  const rc = conOf(l, "r1");
+  for (let i = 0; !(await screenOf(rc.id)).includes("host shell in demo/r1"); i++) if (i > 60) fail("the console should run r1's shell", await screenOf(rc.id)); else await Bun.sleep(100);
+  // the menu's own entry for it (a key can be given in Settings): a second, named apart
+  u.send({ op: "focus", id: r1.id });
+  await u.shows("r1 with the keyboard", (x) => term(x, r1.id)?.active === true);
+  run("pane.shellconsole");
+  l = await u.shows("Shell as a console from the menu: r1 2", (x) => ctabs(x) === "r1,r1 2" && conOf(x, "r1 2")?.active === true);
+  for (const c of ["r1", "r1 2"]) u.send({ op: "send", id: conOf(l, c).id, text: "exit\r" });
+  await u.shows("no consoles again", (x) => !dock(x) || dock(x).count === 0);
+}
 for (let i = 0; i < 40 && controls().length > 1; i++) await Bun.sleep(100);
 u.send({ op: "focus", id: r1.id });
 
@@ -478,16 +497,30 @@ u.act("app.new");
 await u.answer({ name: "Second One", repos: join(tmp, "r3"), goal: "g", mode: "per-repo", color: "green" });
 l = await u.shows("second-one with r3, in front (nobody moved meanwhile)", (x) => titles(x, "second-one") === "r3" && x.tabs.join() === "demo,second-one" && x.current === "second-one", 30000);
 const cur = l.current;
-u.send({ op: "focus", id: l.terminals.find((t: any) => t.tab === cur).id });
-await key("Ctrl+Tab");
-await u.shows("Ctrl+Tab goes to the next project", (x) => x.current !== cur);
-// Ctrl+Shift+Tab is the next pane inside the project, not a project
-const here = (x: any) => x.terminals.find((t: any) => t.active)?.id;
-const first = here(await u.shows("a pane has the keyboard", (x) => x.current !== cur && !!here(x)));
-await key("Ctrl+Shift+Tab");
-await u.shows("Ctrl+Shift+Tab goes to the project's next pane", (x) => x.current !== cur && !!here(x) && here(x) !== first);
-await key("Ctrl+Tab");
-await u.shows("Ctrl+Tab comes round to the first project", (x) => x.current === cur);
+// Ctrl+Tab: back where the keyboard was before, as a browser's back; Ctrl+Shift+Tab forward again
+{
+  const ts = (await u.list()).terminals;
+  const pane = (tab: string, title: string) => ts.find((t: any) => t.tab === tab && t.title.startsWith(title)).id;
+  const d1 = pane("demo", "r1"), d2 = pane("demo", "r2"), s3 = pane(cur, "r3");
+  const at = (id: string) => (x: any) => term(x, id)?.active === true;
+  await key("Shift"); // the window active again after the new project's dialog
+  u.send({ op: "focus", id: d1 }); await u.shows("demo's r1", at(d1));
+  u.send({ op: "focus", id: d2 }); await u.shows("demo's r2", at(d2));
+  u.send({ op: "focus", id: s3 }); await u.shows("second-one's r3", (x) => x.current === cur && at(s3)(x));
+  await key("Ctrl+Tab");
+  await u.shows("Ctrl+Tab: back to demo's r2, where the keyboard was", (x) => x.current === "demo" && at(d2)(x));
+  await key("Ctrl+Tab");
+  await u.shows("Ctrl+Tab again: further back, r1", at(d1));
+  await key("Ctrl+Shift+Tab");
+  await u.shows("Ctrl+Shift+Tab: forward to r2", at(d2));
+  await key("Ctrl+Shift+Tab");
+  await u.shows("Ctrl+Shift+Tab: forward to second-one's r3", (x) => x.current === cur && at(s3)(x));
+}
+// the next project in the bar's order is Ctrl+PgDown, round past the last
+await key("Ctrl+PgDown");
+await u.shows("Ctrl+PgDown goes to the next project", (x) => x.current !== cur);
+await key("Ctrl+PgDown");
+await u.shows("Ctrl+PgDown comes round to the first project", (x) => x.current === cur);
 if (record("second-one").peers[0].repo !== "r3" || record("second-one").color !== "green") fail("new project record", record("second-one"));
 // any colour, not only the named ones: the field takes #rrggbb, or a swatch scrubbed with the
 // mouse held: left/right turns the hue, up/down goes through that colour's spectrum, the wheel
@@ -653,7 +686,7 @@ l = await u.shows("a shell past demo's first screen", (x) => /^r1,r2( ★)?,shel
     await u.shows(`${how}: back on demo, the shell still on screen`, onSub);
   };
   await away("clicks in the list", () => click("p:second-one"), () => click("p:demo"));
-  await away("Ctrl+Tab", () => key("Ctrl+Tab"), () => key("Ctrl+Tab"));
+  await away("Ctrl+PgDown, Ctrl+Tab back", () => key("Ctrl+PgDown"), () => key("Ctrl+Tab"));
   await away("the tabs", () => { u.send({ op: "tab", tab: "second-one", focus: true }); }, () => { u.send({ op: "tab", tab: "demo", focus: true }); });
   await away("walking the list", () => { u.send({ op: "sidebar" }); u.send({ op: "sidebar", select: "p:second-one" }); }, () => { u.send({ op: "sidebar", select: "p:demo" }); });
   u.send({ op: "send", id: sub.id, text: "exit\r" });
@@ -738,7 +771,7 @@ await u.shows("third undeleted", (x) => x.nodes.some((n: any) => n.id === "p:thi
   await u.answer({ name: "eighth", repos: origin("up8"), mode: "per-repo", color: "green" });
   await u.shows("eighth in the list, cloning", (x) => !!node(x, "p:eighth"), 20000);
   const before = (await u.list()).terminals.find((t: any) => t.active)?.id;
-  await key("Ctrl+Shift+Tab"); // the user moves on, with the keyboard
+  await key("Ctrl+Shift+O"); // the user moves on to the next pane, with the keyboard
   const moved = (await u.shows("the user on another pane", (x) => !!x.terminals.find((t: any) => t.active) && x.terminals.find((t: any) => t.active).id !== before)).terminals.find((t: any) => t.active).id;
   rmSync(join(tmp, "hold-clones"));
   await u.shows("eighth up, its tab there", (x) => x.tabs.includes("eighth") && /^up8/.test(titles(x, "eighth")), 30000);

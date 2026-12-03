@@ -422,7 +422,9 @@ private:
   QHash<QString, QString> sidebarKeys_; // single key -> action, while the sidebar has focus
   QJsonArray menus_;
   void setMenus(const QJsonArray& menus);
-  void runAction(const QString& id);
+  void runAction(const QString& id, bool shift = false);
+  bool shiftClick() const; // Shift held on a click (a menu item, a button), not on a shortcut's keys
+  bool byKey_ = false;     // the action now firing came from its shortcut
   void local(const QString& id);
   QHash<QString, FormDialog*> asks_;
   void ask(const QJsonObject& m);

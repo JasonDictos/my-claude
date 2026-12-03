@@ -21,7 +21,7 @@ import { REMOTE_PATH } from "./remote.ts";
 import { lockInfo, occupantPid, whoOf } from "./live.ts";
 import type { ProfileAction } from "./profiles/types.ts";
 import { CONFIG_DIR, PROJECTS, ROOT, UsageError, config, daemonSettings, defaultProfile, listProjects, load, saveConfig, slug, type Trashed } from "./store.ts";
-import { adoptShellEnv, out, sh, shOk } from "./sh.ts";
+import { adoptShellEnv, out, sh, shOk, shq } from "./sh.ts";
 
 type Dict = Record<string, any>;
 type Repo = { name: string; description: string };
@@ -498,7 +498,8 @@ class Driver {
     if (this.syncing) { this.syncAgain = true; return; }
     this.syncing = true;
     try {
-      if (this.keepConsoles) void consoles.keep().catch((e) => log(`consoles: not saved: ${errText(e)}`));
+      // no daemon: this driver brings them back after tmux died, and keeps their record
+      if (this.keepConsoles) void consoles.restore().then(() => consoles.keep()).catch((e) => log(`consoles: not kept: ${errText(e)}`));
       await this.look();
     } finally {
       this.syncing = false;
@@ -544,7 +545,8 @@ class Driver {
     this.sendIfChanged("toolbar", { op: "toolbar", items: [
       { id: "app.new", label: "New project", icon: "new-project" }, { id: "project.add", label: "Add repos to the project", icon: "add-repos", scoped: true }, sep,
       { id: "project.open", label: "Start the project", icon: "start", scoped: true }, { id: "project.down", label: "Bring the project down", icon: "stop", scoped: true }, sep,
-      { id: "pane.shell", label: "Shell in its environment (container)", icon: "shell", scoped: true }, { id: "pane.hostshell", label: "Host shell in its checkout", icon: "host-shell", scoped: true },
+      { id: "pane.shell", label: "Shell in its environment (container); Shift: as a console", icon: "shell", scoped: true },
+      { id: "pane.hostshell", label: "Host shell in its checkout; Shift: as a console", icon: "host-shell", scoped: true },
       { id: "pane.chat", label: "Chat with the peers", icon: "chat", scoped: true }, sep,
       { id: "app.quickconnect", label: "Connect a machine", icon: "connect" }, { id: "app.undelete", label: "Undelete a project", icon: "undelete" },
       { id: "host.settings", label: "Settings", icon: "settings" }] });
@@ -800,17 +802,19 @@ class Driver {
         item("host.settings", "Settings…"), item("host.driver-restart", "Restart driver"), sep,
         item("host.quit", "Quit", ["Ctrl+Shift+Q"])] },
       { title: "&Project", items: [
-        item("host.tab-next", "Next project", ["Ctrl+Tab"]), item("host.tab-prev", "Previous project"),
-        item("host.back", "Back (the mouse's back button)"), item("host.forward", "Forward (the mouse's forward button)"),
+        // back and forward through where the keyboard went, as a browser's (the mouse's buttons too)
+        item("host.back", "Back", ["Ctrl+Tab"]), item("host.forward", "Forward", ["Ctrl+Shift+Tab"]),
+        item("host.tab-next", "Next project", ["Ctrl+PgDown"]), item("host.tab-prev", "Previous project", ["Ctrl+PgUp"]),
         item("host.sidebar", "Project list", ["Ctrl+`", "Ctrl+Shift+D"]), sep,
         item("project.add", "Add repos…"), item("pane.chat", "Chat with the peers", ["Meta+C"]),
         item("project.ticket", "Ticket…"), item("project.goal", "Goal…"), sep,
         item("project.hide", "Close this tab"), item("project.down", "Bring down…")] },
       { title: "P&ane", items: [
         item("pane.shell", "Shell in its environment", ["Ctrl+Shift+H"]), item("pane.hostshell", "Host shell in its checkout", ["Ctrl+Alt+H", "Ctrl+Alt+Shift+H"]),
+        item("pane.shellconsole", "Shell in its environment, as a console (Shift+click)"), item("pane.hostconsole", "Host shell in its checkout, as a console (Shift+click)"),
         item("pane.restart", "Relaunch…", ["Ctrl+Shift+R"]), item("pane.close", "Close, or remove the peer…", ["Ctrl+W", "Ctrl+Shift+X"]), item("pane.rename", "Rename", ["F2"]), sep,
         item("host.zoom", "Zoom", ["Ctrl+Shift+Z"]), item("host.minimise", "Minimise", ["Ctrl+M", "Ctrl+Shift+M"]), item("host.restore", "Restore all minimised"), sep,
-        item("host.pane-next", "Next pane", ["Ctrl+Shift+Tab", "Ctrl+Shift+O"]), item("host.pane-prev", "Previous pane", ["Ctrl+Shift+P"]),
+        item("host.pane-next", "Next pane", ["Ctrl+Shift+O"]), item("host.pane-prev", "Previous pane", ["Ctrl+Shift+P"]),
         item("host.pane-left", "Pane to the left", ["Ctrl+Shift+Left"]), item("host.pane-right", "Pane to the right", ["Ctrl+Shift+Right"]),
         item("host.pane-up", "Pane above", ["Ctrl+Shift+Up"]), item("host.pane-down", "Pane below", ["Ctrl+Shift+Down"]), sep,
         item("host.paste", "Paste", ["Ctrl+Shift+V"]), item("host.copy", "Copy the selection", ["Ctrl+Shift+C"]),
@@ -1227,8 +1231,11 @@ class Driver {
       case "project.brief": return this.work(project(), `briefing ${name}…`, async () => { this.notify((await core.brief(await core.status(name))).join("; ")); });
       case "project.chat": case "pane.chat": return this.openPane(project(), () => core.openChat(name));
       case "peer.focus": return this.openProject(project(), t.pane ? `${name}/${t.pane}` : null);
-      case "peer.shell": case "pane.shell": { const repo = peer(); return this.openPane(name, () => core.openShell(name, repo, "env")); }
-      case "peer.hostshell": case "pane.hostshell": { const repo = peer(); return this.openPane(name, () => core.openShell(name, repo, "host")); }
+      // Shift on the click: a console over whatever is in front, not a pane of the project
+      case "peer.shell": case "pane.shell": { const repo = peer(); return ev.shift ? this.shellConsole(name, repo, "env") : this.openPane(name, () => core.openShell(name, repo, "env")); }
+      case "peer.hostshell": case "pane.hostshell": { const repo = peer(); return ev.shift ? this.shellConsole(name, repo, "host") : this.openPane(name, () => core.openShell(name, repo, "host")); }
+      case "pane.shellconsole": return this.shellConsole(name, peer(), "env");
+      case "pane.hostconsole": return this.shellConsole(name, peer(), "host");
       case "peer.restart": case "pane.restart": return this.peerRestart(name, peer());
       case "peer.index": { const repo = peer(); void core.index(name, repo); return this.notify(`rebuilding the symbol index of ${repo}`); }
       case "peer.lead": return this.peerLead(name, peer());
@@ -1254,6 +1261,17 @@ class Driver {
       this.focusLater(`${consoles.TAB}/${pane}`, since);
     });
   }
+  // A peer's shell as a console, named after the repo; it comes back running that shell after tmux died.
+  private async shellConsole(name: string, repo: string, where: "env" | "host"): Promise<void> {
+    const at = this.snap(name)?.project.peers.find((x) => x.repo === repo)?.path;
+    const since = this.serialAtEvent;
+    await this.work(consoles.TAB, "", async () => {
+      const taken = (await consoles.list()).map((c) => c.name);
+      const cmd = `${shq(core.CLI)} _shell ${shq(name)} ${shq(repo)}${where === "host" ? " --host" : ""}`;
+      const pane = await consoles.open({ name: consoles.freeName(where === "host" ? `${repo} host` : repo, taken), dir: at, cmd });
+      this.focusLater(`${consoles.TAB}/${pane}`, since);
+    });
+  }
   // Shown over the tab in front; with none yet, the first one is opened.
   private async consoleShow(): Promise<void> {
     if (!(await consoles.list()).length) return this.consoleNew();
@@ -1267,7 +1285,9 @@ class Driver {
   private async consoleClose(pane: string): Promise<void> {
     const c = (await consoles.list()).find((x) => x.pane === pane);
     if (!c) return;
-    if (!c.shell && !await this.confirm(`Close ${c.name}?`, `${c.name} is running ${c.command}: closing the console ends it.`, "Close")) return;
+    // a peer's shell runs under my-claude (and a container's under docker): what runs in it counts
+    const busy = c.cmd ? await core.paneBusy(pane) : c.shell ? null : c.command;
+    if (busy && !await this.confirm(`Close ${c.name}?`, `${c.name} is running ${busy}: closing the console ends it.`, "Close")) return;
     await consoles.close(pane);
     this.requestSync();
   }
