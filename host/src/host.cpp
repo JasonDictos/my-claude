@@ -622,8 +622,9 @@ Host::Host(const QString& socketPath, const QString& driverCmd, QWidget* parent)
   // Enough of a menu to get around, and out, before a driver says what the real one is.
   setMenus(QJsonArray{QJsonObject{{"title", "&my-claude"}, {"items", QJsonArray{
     QJsonObject{{"id", "host.sidebar"}, {"label", "Project list"}, {"shortcuts", QJsonArray{"Ctrl+`", "Ctrl+Shift+D"}}},
-    QJsonObject{{"id", "host.tab-next"}, {"label", "Next project"}, {"shortcut", "Ctrl+Tab"}},
-    QJsonObject{{"id", "host.pane-next"}, {"label", "Next pane"}, {"shortcut", "Ctrl+Shift+Tab"}},
+    QJsonObject{{"id", "host.back"}, {"label", "Back"}, {"shortcut", "Ctrl+Tab"}},
+    QJsonObject{{"id", "host.forward"}, {"label", "Forward"}, {"shortcut", "Ctrl+Shift+Tab"}},
+    QJsonObject{{"id", "host.tab-next"}, {"label", "Next project"}, {"shortcut", "Ctrl+PgDown"}},
     QJsonObject{{"separator", true}},
     QJsonObject{{"id", "host.quit"}, {"label", "Quit"}, {"shortcut", "Ctrl+Shift+Q"}}}}}});
 
@@ -1089,7 +1090,7 @@ void Host::handle(const QJsonObject& m, QLocalSocket* from) {
       a->setData(aid);
       a->setProperty("icon", it.value("icon").toString());
       a->setProperty("scoped", it.value("scoped").toBool()); // greyed unless the highlighted entry allows it
-      connect(a, &QAction::triggered, this, [this, aid] { runAction(aid); });
+      connect(a, &QAction::triggered, this, [this, aid] { runAction(aid, shiftClick()); });
     }
     updateToolbar();
     return;
@@ -1142,6 +1143,17 @@ void Host::handle(const QJsonObject& m, QLocalSocket* from) {
       if (wheel) { QWheelEvent we(QPointF(to), QPointF(s->mapToGlobal(to)), QPoint(), QPoint(0, 120 * wheel), Qt::LeftButton, Qt::NoModifier, Qt::NoScrollPhase, false); QCoreApplication::sendEvent(s, &we); }
       QTest::mouseRelease(s, Qt::LeftButton, {}, to);
       if (asker) reply(asker, {{"ev", "scrubbed"}, {"value", field ? field->text() : QString()}});
+    });
+    return;
+  }
+  if (op == "toolclick" && qEnvironmentVariableIsSet("MC_TERM_TEST")) { // tests: a toolbar button clicked, Shift held or not
+    QPointer<QLocalSocket> asker = from;
+    const QString aid = m.value("action").toString();
+    const Qt::KeyboardModifiers mods = m.value("shift").toBool() ? Qt::ShiftModifier : Qt::NoModifier;
+    QTimer::singleShot(0, this, [this, asker, aid, mods] { // through the window system, as a real click
+      for (QAction* a : toolbar_->actions())
+        if (QWidget* b = a->data().toString() == aid ? toolbar_->widgetForAction(a) : nullptr) QTest::mouseClick(windowHandle(), Qt::LeftButton, mods, b->mapTo(this, b->rect().center()));
+      if (asker) reply(asker, {{"ev", "toolclicked"}});
     });
     return;
   }
@@ -3345,7 +3357,7 @@ void Host::showNodeMenu(const QString& node, const QPoint& globalPos, const QStr
     QAction* act = m.addAction(a.value("label").toString() + (key.isEmpty() ? QString() : "\t" + listKey(key)));
     act->setEnabled(a.value("enabled").toBool(true));
     const QString id = a.value("id").toString();
-    connect(act, &QAction::triggered, this, [this, id, node, termId] { emitEvent({{"ev", "action"}, {"action", id}, {"node", node}, {"id", termId}}); });
+    connect(act, &QAction::triggered, this, [this, id, node, termId] { emitEvent({{"ev", "action"}, {"action", id}, {"node", node}, {"id", termId}, {"shift", shiftClick()}}); });
   }
   if (!m.isEmpty()) m.exec(globalPos);
 }
@@ -3424,6 +3436,11 @@ void Host::treeDrop(const QString& node, const QString& onto) {
 }
 
 bool Host::eventFilter(QObject* o, QEvent* e) {
+  if (e->type() == QEvent::Shortcut && qobject_cast<QAction*>(o)) { // its triggered() follows at once
+    byKey_ = true;
+    QTimer::singleShot(0, this, [this] { byKey_ = false; });
+    return false;
+  }
   if (!userActed_ && (e->type() == QEvent::KeyPress || e->type() == QEvent::MouseButtonPress) && e->spontaneous()) userActed_ = true;
   if (dockEvent(o, e)) return true;
   // the mouse's back and forward buttons walk the focus history, wherever the mouse is
@@ -3548,7 +3565,7 @@ void Host::setMenus(const QJsonArray& menus) {
           const QJsonObject si = sv.toObject();
           if (si.value("separator").toBool()) { sub->addSeparator(); continue; }
           const QString sid = si.value("id").toString();
-          connect(sub->addAction(si.value("label").toString()), &QAction::triggered, this, [this, sid] { runAction(sid); });
+          connect(sub->addAction(si.value("label").toString()), &QAction::triggered, this, [this, sid] { runAction(sid, shiftClick()); });
         }
         continue;
       }
@@ -3560,7 +3577,8 @@ void Host::setMenus(const QJsonArray& menus) {
       for (const auto& s : item.value("shortcuts").toArray()) keys << QKeySequence(s.toString());
       a->setShortcuts(keys);
       a->setShortcutContext(Qt::WindowShortcut);
-      connect(a, &QAction::triggered, this, [this, id] { runAction(id); });
+      connect(a, &QAction::triggered, this, [this, id] { runAction(id, shiftClick()); });
+      a->installEventFilter(this); // to tell its shortcut from a click (shiftClick)
       menu->addAction(a);
       addAction(a); // the shortcut works whatever has focus, menu bar shown or not
       actions_ << a;
@@ -3570,12 +3588,15 @@ void Host::setMenus(const QJsonArray& menus) {
 }
 
 // host.* is done here; anything else is the driver's, told where the user was.
-void Host::runAction(const QString& id) {
+void Host::runAction(const QString& id, bool shift) {
   if (id.startsWith("host.")) { local(id); return; }
   Tab* tab = currentTab();
   emitEvent({{"ev", "action"}, {"action", id}, {"id", tree_->hasFocus() ? QString() : currentTermId()}, {"tab", tab ? tab->name : QString()},
-             {"node", currentNode()}, {"focus", tree_->hasFocus() ? "tree" : "term"}});
+             {"node", currentNode()}, {"focus", tree_->hasFocus() ? "tree" : "term"}, {"shift", shift}});
 }
+
+// A key's own Shift (Ctrl+Shift+H) is no Shift-click: its shortcut marks the action first.
+bool Host::shiftClick() const { return !byKey_ && (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier); }
 
 void Host::local(const QString& a) {
   if (a.startsWith("host.console")) { consoleAction(a); return; }

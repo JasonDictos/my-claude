@@ -29,26 +29,35 @@ export function nameOf(raw: string): string {
   return name;
 }
 
-export interface Console { name: string; pane: string; window: string; index: number; command: string; shell: boolean; dir: string; history: number }
+// cmd: what it was opened to run instead of a login shell (a peer's shell), "" for a plain one
+export interface Console { name: string; pane: string; window: string; index: number; command: string; shell: boolean; dir: string; history: number; cmd: string }
 
 export async function list(): Promise<Console[]> {
-  const out = await sh("tmux", ["list-panes", "-s", "-t", `=${SESSION}`, "-F", ["#{window_name}", "#{pane_id}", "#{window_id}", "#{window_index}", "#{pane_current_command}", "#{pane_dead}", "#{pane_current_path}", "#{history_size}"].join(SEP)], { ok: true });
+  const out = await sh("tmux", ["list-panes", "-s", "-t", `=${SESSION}`, "-F", ["#{window_name}", "#{pane_id}", "#{window_id}", "#{window_index}", "#{pane_current_command}", "#{pane_dead}", "#{pane_current_path}", "#{history_size}", "#{@mc_cmd}"].join(SEP)], { ok: true });
   const shell = (process.env.SHELL || "bash").split("/").pop();
   return out.split("\n").filter(Boolean).map((l) => l.split(SEP)).filter((f) => f[5] !== "1")
-    .map(([name, pane, window, index, command, , dir, history]) => ({ name, pane, window, index: Number(index), command, shell: command === shell || /^-?(ba|z|fi|k|tc|c|da)?sh$/.test(command), dir, history: Number(history) || 0 }))
+    .map(([name, pane, window, index, command, , dir, history, cmd]) => ({ name, pane, window, index: Number(index), command, shell: command === shell || /^-?(ba|z|fi|k|tc|c|da)?sh$/.test(command), dir, history: Number(history) || 0, cmd: cmd ?? "" }))
     .sort((a, b) => a.index - b.index);
 }
 
 // The first free "consoleN".
 export const nextName = (have: string[]): string => { let n = 1; while (have.includes(`console${n}`)) n++; return `console${n}`; };
+// `base` if no console has it, else "base 2", "base 3"…, within the length a name may have.
+export const freeName = (base: string, have: string[]): string => {
+  const b = base.slice(0, NAME_MAX);
+  for (let n = 2, name = b; ; name = `${b.slice(0, NAME_MAX - String(n).length - 1)} ${n}`, n++) if (!have.includes(name)) return name;
+};
 
 // A new console in the home folder (a restored one: its own name and folder, its scrollback
-// printed before its shell starts); its pane id.
-export async function open(o: { name?: string; dir?: string; replay?: string } = {}): Promise<string> {
+// printed before its shell starts), running a login shell or `cmd`; its pane id. Those lost with
+// a dead tmux come back first: the new one's record must not be the only one left.
+export async function open(o: { name?: string; dir?: string; replay?: string; cmd?: string; restoring?: boolean } = {}): Promise<string> {
+  if (!o.restoring) await restore();
   const have = await list();
   const name = o.name ?? nextName(have.map((c) => c.name));
   const login = loginShell(config().shell?.login !== false);
-  const argv = o.replay ? ["sh", "-c", 'cat -- "$1"; shift; exec "$@"', "sh", o.replay, login.shell, ...login.args] : [login.shell, ...login.args];
+  const run = o.cmd ? ["sh", "-c", o.cmd] : [login.shell, ...login.args];
+  const argv = o.replay ? ["sh", "-c", 'cat -- "$1"; shift; exec "$@"', "sh", o.replay, ...run] : run;
   const [shell, ...args] = argv;
   const where = ["-n", name, "-c", o.dir ?? homedir(), "-P", "-F", "#{pane_id}"];
   let pane: string;
@@ -69,14 +78,15 @@ export async function open(o: { name?: string; dir?: string; replay?: string } =
   } else {
     pane = (await sh("tmux", ["new-window", "-d", "-t", `=${SESSION}:`, ...where, shell, ...args])).trim();
   }
-  await dress(pane);
+  await dress(pane, o.cmd ?? "");
   return pane;
 }
 
 // The window names it; nothing the shell prints renames it. Natively the app sizes it.
-async function dress(pane: string): Promise<void> {
+async function dress(pane: string, cmd: string): Promise<void> {
   const set = (k: string, v: string) => ["set-option", "-w", "-t", pane, k, v];
-  const opts: [string, string][] = [["automatic-rename", "off"], ["allow-rename", "off"], ["allow-set-title", "off"], ["aggressive-resize", "off"], ["window-size", nativePanes() ? "manual" : "smallest"]];
+  const opts: [string, string][] = [["automatic-rename", "off"], ["allow-rename", "off"], ["allow-set-title", "off"], ["aggressive-resize", "off"], ["window-size", nativePanes() ? "manual" : "smallest"],
+    ...(cmd ? [["@mc_cmd", cmd]] as [string, string][] : [])];
   await sh("tmux", opts.flatMap(([k, v], i) => [...(i ? [";"] : []), ...set(k, v)]), { ok: true });
 }
 
@@ -100,7 +110,7 @@ export async function close(pane: string): Promise<void> {
 const STORE = () => join(ROOT, "consoles");
 const INDEX = () => join(STORE(), "index.json");
 export const KEEP_LINES = 10000; // scrollback kept per console
-interface Saved { server: string; consoles: { name: string; dir: string; file: string }[] }
+interface Saved { server: string; consoles: { name: string; dir: string; file: string; cmd?: string }[] }
 
 // Which tmux server this is: its pid and start time ("" when none runs).
 const serverId = async () => (await sh("tmux", ["display-message", "-p", "#{pid}:#{start_time}"], { ok: true })).trim();
@@ -138,7 +148,7 @@ export async function keep(force = false): Promise<void> {
       await writeWhole(join(STORE(), file), text.replace(/\n+$/, "\n"));
       looks.set(c.pane, look);
     }
-    now.consoles.push({ name: c.name, dir: c.dir, file });
+    now.consoles.push({ name: c.name, dir: c.dir, file, ...(c.cmd ? { cmd: c.cmd } : {}) });
   }
   await writeWhole(INDEX(), JSON.stringify(now, null, 1) + "\n");
   const wanted = new Set(now.consoles.map((x) => x.file));
@@ -160,7 +170,7 @@ export async function restore(): Promise<number> {
   try {
     for (const c of saved.consoles) {
       const replay = join(STORE(), c.file);
-      await open({ name: c.name, dir: existsSync(c.dir) ? c.dir : homedir(), replay: existsSync(replay) ? replay : undefined });
+      await open({ name: c.name, dir: existsSync(c.dir) ? c.dir : homedir(), replay: existsSync(replay) ? replay : undefined, cmd: c.cmd, restoring: true });
     }
     await keep(true);
     return saved.consoles.length;

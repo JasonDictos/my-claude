@@ -58,6 +58,8 @@ class Daemon {
     await consoles.restore().then((n) => n && log(`consoles: ${n} brought back`), (e) => log(`consoles: not brought back: ${e instanceof Error ? e.message : e}`));
     for (;;) {
       await this.look().catch((e) => log(`look failed: ${e instanceof Error ? e.message : e}`));
+      // tmux died under a running daemon: the consoles come back with the projects
+      await consoles.restore().then((n) => n && log(`consoles: ${n} brought back`), (e) => log(`consoles: not brought back: ${e instanceof Error ? e.message : e}`));
       await consoles.keep().catch((e) => log(`consoles: not saved: ${e instanceof Error ? e.message : e}`));
       await core.pauseFor(4000);
     }
